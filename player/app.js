@@ -1,4 +1,4 @@
-/* Liquid Pill — Player
+/* Velo — Player
    A full-screen video player with the pill's glass at the bottom:
    one long glass pill (time · seek line · duration) and a round glass
    play button beside it. The glass is a WebGL shader that refracts the
@@ -25,8 +25,29 @@
   const fsBtn = $('#fsBtn');
   const toastEl = $('#toast');
   const mediaName = $('#mediaName');
+  const pillBtn = $('#pillBtn');
+
+  // ---- host bridge --------------------------------------------------------
+  // When the page runs inside Velo's desktop big-player window (WebView2),
+  // the pill and the player act as two sizes of one thing: state flows to the
+  // compact pill, its buttons drive this video, and "Pill" collapses back.
+
+  const host = (() => {
+    const wv = window.chrome && window.chrome.webview;
+    if (!wv || typeof wv.postMessage !== 'function' || typeof wv.addEventListener !== 'function') return null;
+    return {
+      post(message) {
+        try { wv.postMessage(message); } catch (err) { /* host went away */ }
+      },
+      listen(fn) {
+        wv.addEventListener('message', (event) => fn(event && event.data));
+      },
+    };
+  })();
 
   // ---- state --------------------------------------------------------------
+
+  let hostFullscreen = false;
 
   const BASE_LX = -0.47, BASE_LY = -0.88;
   let glass = null;
@@ -76,6 +97,42 @@
     }, ms);
   }
 
+  // ---- the host (compact pill <-> big player) ------------------------------
+
+  function sendState() {
+    if (!host) return;
+    host.post({
+      type: 'state',
+      title: (mediaName.textContent || 'Video').trim() || 'Video',
+      playing: isPlaying(),
+      pos: Number.isFinite(video.currentTime) ? video.currentTime : 0,
+      dur: durationOf(),
+      muted: !!video.muted,
+      hasMedia: !!(video.currentSrc || video.getAttribute('src')),
+      ready: true,
+    });
+  }
+
+  function collapseToPill() {
+    if (!host) return;
+    host.post({ type: 'collapse' });
+  }
+
+  function seekToTime(value) {
+    const d = durationOf();
+    const t = Math.min(Math.max(Number(value) || 0, 0), Math.max(d - 0.01, 0));
+    try { video.currentTime = t; } catch (err) { /* ignore */ }
+    updateTimeline(true);
+    sendState();
+    bumpActivity();
+  }
+
+  function applyFullscreenUi(on) {
+    fsBtn.classList.toggle('is-fs', on);
+    fsBtn.setAttribute('aria-label', on ? 'Exit fullscreen' : 'Fullscreen');
+    fsBtn.title = on ? 'Exit fullscreen (F)' : 'Fullscreen (F)';
+  }
+
   // ---- timeline -----------------------------------------------------------
 
   function paintRange(ratio, time) {
@@ -115,6 +172,7 @@
     body.classList.remove('seeking');
     previewSeek();
     updateTimeline(true);
+    sendState();
     bumpActivity();
   }
 
@@ -148,6 +206,7 @@
             showToast('Playback was blocked');
             syncPlaying();
           }
+          sendState();
         });
       }
     } else {
@@ -159,12 +218,12 @@
   playBtn.addEventListener('click', togglePlay);
 
   stage.addEventListener('click', (e) => {
-    if (e.target.closest('button, input, .pill, .topbar')) return;
+    if (e.target.closest('button, input, #dock, .topbar')) return;
     togglePlay();
   });
 
   stage.addEventListener('dblclick', (e) => {
-    if (e.target.closest('button, input, .pill, .topbar')) return;
+    if (e.target.closest('button, input, #dock, .topbar')) return;
     toggleFullscreen();
   });
 
@@ -195,10 +254,12 @@
 
   video.addEventListener('loadedmetadata', () => {
     updateTimeline(true);
+    sendState();
   });
 
   video.addEventListener('durationchange', () => {
     updateTimeline(true);
+    sendState();
   });
 
   function markReady() {
@@ -223,39 +284,48 @@
   video.addEventListener('play', () => {
     syncPlaying();
     bumpActivity();
+    sendState();
   });
 
   video.addEventListener('playing', () => {
     markReady();
     syncPlaying();
     bumpActivity();
+    sendState();
   });
 
   video.addEventListener('pause', () => {
     syncPlaying();
     clearIdle();
     bumpActivity();
+    sendState();
   });
 
   video.addEventListener('ended', () => {
     syncPlaying();
     updateTimeline(true);
     clearIdle();
+    sendState();
   });
 
   video.addEventListener('timeupdate', () => {
     if (!isSeeking) updateTimeline();
+    sendState();
   });
 
   video.addEventListener('seeked', () => {
     if (!isSeeking) updateTimeline(true);
+    sendState();
   });
+
+  video.addEventListener('volumechange', sendState);
 
   video.addEventListener('error', () => {
     autoplayNext = false;
     markReady();
     syncPlaying();
     showToast(objectUrl ? "Couldn't play that video" : "Couldn't load the demo video", 3000);
+    sendState();
   });
 
   // ---- open local video ---------------------------------------------------
@@ -280,6 +350,7 @@
     syncPlaying();
     updateTimeline(true);
     showToast(`Opening ${file.name}`, 1300);
+    sendState();
     bumpActivity();
   }
 
@@ -346,6 +417,12 @@
   // ---- fullscreen ---------------------------------------------------------
 
   function toggleFullscreen() {
+    if (host) {
+      // The desktop pill's window handles fullscreen itself; ask it and wait for the echo.
+      host.post({ type: 'fullscreen', on: !hostFullscreen });
+      bumpActivity();
+      return;
+    }
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
       return;
@@ -363,15 +440,20 @@
 
   document.addEventListener('fullscreenchange', () => {
     const on = !!document.fullscreenElement;
-    fsBtn.classList.toggle('is-fs', on);
-    fsBtn.setAttribute('aria-label', on ? 'Exit fullscreen' : 'Fullscreen');
-    fsBtn.title = on ? 'Exit fullscreen (F)' : 'Fullscreen (F)';
+    applyFullscreenUi(on);
     bumpActivity();
   });
 
   // ---- keyboard -----------------------------------------------------------
 
   window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyM') {
+      if (host) {
+        e.preventDefault();
+        if (!e.repeat) collapseToPill();
+      }
+      return;
+    }
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
     const code = e.code;
     const tag = document.activeElement && document.activeElement.tagName;
@@ -410,6 +492,15 @@
       case 'KeyO':
         e.preventDefault();
         if (!e.repeat) fileInput.click();
+        break;
+      case 'Escape':
+        if (host) {
+          e.preventDefault();
+          if (!e.repeat) {
+            if (hostFullscreen) host.post({ type: 'fullscreen', on: false });
+            else collapseToPill();
+          }
+        }
         break;
       case 'Home':
         e.preventDefault();
@@ -674,7 +765,7 @@
     function fail(err) {
       if (failed) return;
       failed = true;
-      if (err) console.warn('[Liquid Pill] glass overlay disabled:', err && err.message ? err.message : err);
+      if (err) console.warn('[Velo] glass overlay disabled:', err && err.message ? err.message : err);
       body.classList.add('no-gl');
     }
 
@@ -745,6 +836,14 @@
     let lightX = BASE_LX;
     let lightY = BASE_LY;
 
+    // a new source may start at the same time/readyState as the old one
+    function forgetFrame() {
+      lastVideoTime = -1;
+      lastReadyState = -1;
+    }
+    video.addEventListener('loadstart', forgetFrame);
+    video.addEventListener('emptied', forgetFrame);
+
     function uploadFrame() {
       if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
       const t = video.currentTime;
@@ -752,12 +851,11 @@
       try {
         // clear any stale GL error so we can catch upload failures (e.g. tainted file:// video)
         for (let guard = 0; guard < 8 && gl.getError() !== gl.NO_ERROR; guard++) { /* drain */ }
+        gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, tex);
         const err = gl.getError();
         if (err !== gl.NO_ERROR) throw new Error('video upload failed (GL error ' + err + ')');
       } catch (err) {
@@ -852,8 +950,38 @@
 
   // ---- boot ---------------------------------------------------------------
 
+  function initHost() {
+    if (!host) return;
+    body.classList.add('host');
+    if (pillBtn) {
+      pillBtn.hidden = false;
+      pillBtn.addEventListener('click', collapseToPill);
+    }
+    host.listen((msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'cmd') {
+        switch (msg.name) {
+          case 'toggle': togglePlay(); break;
+          case 'play': if (!isPlaying()) togglePlay(); break;
+          case 'pause': if (isPlaying()) togglePlay(); break;
+          case 'seek': seekToTime(Number(msg.posMs) / 1000); break;
+          case 'seekBy': nudge(Number(msg.delta) || 0); sendState(); break;
+          default: break;
+        }
+      } else if (msg.type === 'fullscreen') {
+        hostFullscreen = !!msg.on;
+        applyFullscreenUi(hostFullscreen);
+        updateTimeline(true);
+        bumpActivity();
+      }
+    });
+    sendState();
+    setInterval(() => { if (isPlaying()) sendState(); }, 500);
+  }
+
   syncPlaying();
   updateTimeline(true);
+  initHost();
 
   glass = createGlass();
   if (!glass) body.classList.add('no-gl');
