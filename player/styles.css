@@ -1,0 +1,572 @@
+/* Liquid Pill — Player
+   The pill, the play button and their liquid glass are drawn by the WebGL
+   overlay (see app.js). Everything here is layout, typography and the
+   lightweight chips at the top. */
+
+:root {
+  --ink: #ffffff;
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+
+  --pill-h: 60px;
+  --pill-w: clamp(340px, 62vw, 720px);
+  --play: 68px;
+  --gap: 8px;
+  --dock-bottom: clamp(26px, 5.4vh, 54px);
+}
+
+* { box-sizing: border-box; }
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #04050a;
+}
+
+body {
+  font-family: var(--font);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+body.idle { cursor: none; }
+
+/* ---- Stage ------------------------------------------------------------ */
+
+.stage {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: #04050a;
+  isolation: isolate;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.stage:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  background: #000;
+}
+
+#video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background: transparent;
+  outline: none;
+}
+
+.vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(to top, rgba(3, 4, 8, .46) 0%, rgba(3, 4, 8, .16) 13%, rgba(3, 4, 8, 0) 30%),
+    linear-gradient(to bottom, rgba(3, 4, 8, .32) 0%, rgba(3, 4, 8, 0) 19%);
+  transition: opacity .45s ease;
+}
+
+body.idle .vignette { opacity: .55; }
+
+/* The WebGL canvas sits over the video and under the DOM controls. */
+.glass-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  transition: opacity .35s ease;
+}
+
+.ui-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  transition: opacity .4s ease;
+}
+
+body.loading .ui-layer,
+body.idle .ui-layer { opacity: 0; }
+
+body.loading .glass-canvas,
+body.idle .glass-canvas { opacity: 0; }
+
+/* a file dragged over the window always brings the controls back */
+body.dragging .ui-layer,
+body.dragging .glass-canvas { opacity: 1; }
+body.dragging { cursor: copy; }
+
+body.idle .dock,
+body.idle .brand,
+body.idle .top-actions { pointer-events: none; }
+
+/* ---- Top bar ---------------------------------------------------------- */
+
+.topbar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: clamp(14px, 2.4vh, 26px) clamp(14px, 2.2vw, 28px);
+  pointer-events: none;
+}
+
+.brand,
+.top-actions { pointer-events: auto; }
+
+.glass-chip {
+  color: var(--ink);
+  background: rgba(12, 14, 20, .42);
+  border: 1px solid rgba(255, 255, 255, .14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .22), inset 0 1px 0 rgba(255, 255, 255, .12);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  backdrop-filter: blur(18px) saturate(1.2);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .4);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 38px;
+  max-width: min(58vw, 480px);
+  padding: 0 15px 0 10px;
+  border-radius: 999px;
+}
+
+.brand-mark {
+  flex: none;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%,
+      #fff 0%, rgba(255, 255, 255, .86) 14%, rgba(255, 255, 255, .16) 38%,
+      rgba(255, 255, 255, .05) 56%, rgba(170, 220, 255, .36) 76%, rgba(255, 255, 255, .62) 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .45), 0 2px 6px rgba(0, 0, 0, .35);
+}
+
+.brand-name {
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: .015em;
+  white-space: nowrap;
+}
+
+.brand-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, .2);
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .74);
+}
+
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 15px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: .015em;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background .2s ease, border-color .2s ease, transform .2s var(--ease);
+}
+
+.chip:hover {
+  background: rgba(28, 32, 42, .62);
+  border-color: rgba(255, 255, 255, .27);
+}
+
+.chip:active { transform: scale(.97); }
+
+.chip svg {
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.chip.icon-only {
+  width: 38px;
+  padding: 0;
+}
+
+.chip .fs-exit { display: none; }
+.chip.is-fs .fs-enter { display: none; }
+.chip.is-fs .fs-exit { display: block; }
+
+.chip:focus-visible,
+.play:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, .9);
+  outline-offset: 3px;
+}
+
+/* ---- Bottom dock: the pill and the round play button ------------------ */
+
+.dock {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--dock-bottom) + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  pointer-events: auto;
+  transform: translateX(-50%);
+  transition: transform .45s var(--ease);
+  will-change: transform;
+}
+
+body.idle .dock { transform: translate(-50%, 8px); }
+
+.pill {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  width: var(--pill-w);
+  height: var(--pill-h);
+  padding: 0 22px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+}
+
+.time {
+  flex: none;
+  min-width: 2.55em;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: .025em;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  color: rgba(255, 255, 255, .96);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .65), 0 0 12px rgba(0, 0, 0, .3);
+}
+
+.time.dur { text-align: right; }
+
+/* ---- Seek line -------------------------------------------------------- */
+
+.seek {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  margin: 0 12px;
+  display: flex;
+  align-items: center;
+}
+
+.seek input {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  z-index: 2;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  transform: translateY(-50%);
+  opacity: 0;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.seek input::-webkit-slider-runnable-track {
+  height: 32px;
+  background: transparent;
+}
+
+.seek input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 24px;
+  height: 32px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.seek input::-moz-range-track {
+  height: 32px;
+  background: transparent;
+}
+
+.seek input::-moz-range-thumb {
+  width: 24px;
+  height: 32px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.seek input:focus { outline: none; }
+
+.seek-track {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .26);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .3);
+  pointer-events: none;
+}
+
+.seek input:focus-visible + .seek-track {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, .55), 0 0 14px rgba(255, 255, 255, .25);
+}
+
+.seek-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, .96);
+  box-shadow: 0 0 10px rgba(255, 255, 255, .35);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  will-change: transform;
+}
+
+.seek-knob {
+  position: absolute;
+  left: 0%;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .28), 0 0 12px rgba(255, 255, 255, .55), 0 2px 4px rgba(0, 0, 0, .35);
+  transform: translate(-50%, -50%) rotate(45deg);
+  will-change: left;
+  transition: width .18s var(--ease), height .18s var(--ease), box-shadow .18s ease;
+}
+
+.seek:hover .seek-knob,
+.seek:focus-within .seek-knob,
+body.seeking .seek-knob {
+  width: 12px;
+  height: 12px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .45), 0 0 16px rgba(255, 255, 255, .8), 0 2px 5px rgba(0, 0, 0, .35);
+}
+
+/* ---- Round play button ------------------------------------------------ */
+
+.play {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--play);
+  height: var(--play);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform .22s var(--ease);
+  will-change: transform;
+}
+
+.play:hover { transform: scale(1.045); }
+.play:active { transform: scale(.955); }
+.play:focus-visible { outline-offset: 5px; }
+
+.play .icon {
+  grid-area: 1 / 1;
+  width: 27px;
+  height: 27px;
+  fill: currentColor;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .55));
+  transition: opacity .18s ease, transform .28s var(--ease);
+}
+
+.icon-play { transform: translateX(1.5px); }
+.icon-pause { opacity: 0; transform: scale(.45); }
+
+body.playing .icon-play { opacity: 0; transform: translateX(1.5px) scale(.45); }
+body.playing .icon-pause { opacity: 1; transform: none; }
+
+/* ---- Drop hint and toast ---------------------------------------------- */
+
+.drop-hint {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  padding: 15px 26px;
+  border-radius: 999px;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  white-space: nowrap;
+  color: var(--ink);
+  background: rgba(10, 12, 18, .58);
+  border: 1px solid rgba(255, 255, 255, .22);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .16);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  backdrop-filter: blur(20px) saturate(1.2);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .5);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(.96);
+  transition: opacity .2s ease, transform .25s var(--ease);
+}
+
+body.dragging .drop-hint {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--dock-bottom) + var(--play) + 20px + env(safe-area-inset-bottom, 0px));
+  max-width: 80vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 8px 15px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  color: var(--ink);
+  background: rgba(8, 10, 14, .66);
+  border: 1px solid rgba(255, 255, 255, .13);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .3);
+  -webkit-backdrop-filter: blur(16px) saturate(1.15);
+  backdrop-filter: blur(16px) saturate(1.15);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 6px);
+  transition: opacity .22s ease, transform .25s var(--ease);
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ---- Fallback when WebGL / video texturing is unavailable ------------- */
+/* Opening index.html straight from disk can block video -> WebGL texture
+   uploads. In that case the controls fall back to CSS backdrop glass. */
+
+body.no-gl #glass { display: none; }
+
+body.no-gl .pill,
+body.no-gl .play {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .17) 0%, rgba(255, 255, 255, .07) 34%, rgba(255, 255, 255, .03) 62%, rgba(255, 255, 255, .08) 100%),
+    rgba(12, 14, 20, .36);
+  border: 1px solid rgba(255, 255, 255, .25);
+  box-shadow:
+    0 16px 38px rgba(0, 0, 0, .34),
+    inset 0 1px 0 rgba(255, 255, 255, .42),
+    inset 0 -1px 0 rgba(255, 255, 255, .08),
+    inset 0 0 22px rgba(255, 255, 255, .04);
+  -webkit-backdrop-filter: blur(18px) saturate(1.15);
+  backdrop-filter: blur(18px) saturate(1.15);
+}
+
+/* ---- Responsive ------------------------------------------------------- */
+
+@media (max-width: 720px) {
+  :root {
+    --pill-h: 56px;
+    --play: 60px;
+    --dock-bottom: 22px;
+  }
+
+  .dock {
+    width: calc(100vw - 28px);
+    justify-content: center;
+  }
+
+  .pill {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    padding: 0 16px;
+  }
+
+  .time {
+    min-width: 2.35em;
+    font-size: 12px;
+  }
+
+  .seek { margin: 0 8px; }
+
+  .chip {
+    width: 38px;
+    padding: 0;
+  }
+
+  .chip-label { display: none; }
+
+  .brand-sub { display: none; }
+
+  .play .icon {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+@media (max-height: 440px) {
+  :root { --dock-bottom: 16px; }
+
+  .topbar {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+  }
+}
