@@ -1,6 +1,6 @@
-# Liquid Pill — Player
+# Velo — Player
 
-A fullscreen video player that takes its looks from the Liquid Pill desktop app: a clear glass pill with a timeline, with a round glass play button beside it, floating over the video.
+A fullscreen video player that takes its looks from the Velo desktop app: a clear glass pill with a timeline, with a round glass play button beside it, floating over the video.
 
 ```
 player/
@@ -10,6 +10,7 @@ player/
   serve.py          tiny localhost server (Range support + opens the browser)
   start.bat         double-click launcher for Windows
   assets/demo.mp4   bundled demo clip (36 s, gradient spiral)
+  assets/demo-poster.jpg  poster frame shown before the clip loads
 ```
 
 ## Run
@@ -23,6 +24,17 @@ python serve.py
 Then open the address it prints (usually `http://127.0.0.1:8765/`). Any port is fine: `python serve.py --port 8765`.
 
 Serving over localhost lets the WebGL shader read the video frame and bend it behind the glass. If you open `index.html` straight from disk, the player still works, but the controls fall back to CSS backdrop glass where the browser blocks video textures.
+
+## Inside the desktop app
+
+This folder is also the big form of the [Velo](../README.md) desktop app. `Velo.exe` shows `index.html?host=1` in an embedded WebView2 window (the page is mapped to `https://velo.local/`, with no network involved). In that mode only:
+
+- a **Pill** chip appears in the top bar, and `Ctrl+M` collapses back to the compact pill;
+- fullscreen is handled by the native window (the **Fullscreen** chip, `F`, double-click or `Esc`), not by the browser Fullscreen API;
+- the page sends `{type:'state', title, playing, pos, dur, muted, hasMedia, ready}` to the host so the pill can draw the video and show its timeline;
+- the pill drives the video through `{type:'cmd', name:'toggle'|'play'|'pause'|'seek'|'seekBy', ...}`, and `{type:'collapse'}` folds the window back into the pill.
+
+The bridge only exists when `window.chrome.webview` is present, so the standalone player in a normal browser is unchanged and never shows the **Pill** chip. While folded, the window is minimized and the video keeps playing.
 
 ## Use
 

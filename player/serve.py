@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve Liquid Pill Player on localhost and open it in the default browser.
+"""Serve Velo Player on localhost and open it in the default browser.
 
     python serve.py            # pick a free port, open the browser
     python serve.py --port 8765
@@ -101,7 +101,7 @@ def make_server(port):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Serve Liquid Pill Player locally.")
+    parser = argparse.ArgumentParser(description="Serve Velo Player locally.")
     parser.add_argument("--port", type=int, default=8765,
                         help="port to listen on (default: 8765, or a free one if busy)")
     parser.add_argument("--no-open", action="store_true",
@@ -116,7 +116,7 @@ def main():
 
     host, port = server.server_address[:2]
     url = f"http://{host}:{port}/"
-    print(f"Liquid Pill Player  ->  {url}")
+    print(f"Velo Player  ->  {url}")
     print("Press Ctrl+C to stop.")
 
     if not args.no_open:

@@ -1,4 +1,4 @@
-// Liquid Pill: a small glass player that bends whatever is behind it.
+// Velo: a small glass player that bends whatever is behind it.
 // It watches the desktop under itself (it is left out of captures, so it never
 // sees itself), draws it through a lens, and drives the player through
 // Windows' own media controls. Nothing is sent anywhere, and nothing is saved
@@ -34,13 +34,14 @@
 #include <vector>
 #include "glass_vs.h"
 #include "glass_ps.h"
+#include "player.h"
 using Microsoft::WRL::ComPtr;
 namespace mc = winrt::Windows::Media::Control;
 namespace ws = winrt::Windows::Storage::Streams;
 
 constexpr float W = 500, H = 116;
 constexpr int MARGIN = 64; // how much desktop round the window the lens may use
-constexpr UINT WM_SHOT = WM_APP + 1, WM_SHOWPILL = WM_APP + 2, WM_TRACE = WM_APP + 3, WM_LEAVE = WM_APP + 4;
+constexpr UINT WM_SHOT = WM_APP + 1, WM_SHOWPILL = WM_APP + 2, WM_TRACE = WM_APP + 3, WM_LEAVE = WM_APP + 4, WM_SHOWPLAYER = WM_APP + 5;
 enum Hit { None, Prev, Play, Next, Seek, Close, Cover, Body, Resize };
 enum Cmd { CPrev = 1, CPlay = 2, CNext = 4, CSeek = 8 };
 enum StyleId { StyleGlass = 0, StyleFrosted, StyleNeon, StyleSmoked, StyleCrystal, StyleCount };
@@ -70,7 +71,8 @@ int resizeWStart = 0, resizeHStart = 0;
 HANDLE wake, showEv;
 std::atomic<bool> run{true}, shot{false}, over{false}, seeking{false}, dragging{false}, wanted{true};
 std::atomic<LONG> grabX{0}, grabY{0};
-std::atomic<bool> newsOfSong{false}, newSessions{false}, sounding{false}, ours{false}; // ours: the song is Spotifast's
+std::atomic<bool> newsOfSong{false}, newSessions{false}, musicOn{false}, playerOn{false}, ours{false}; // ours: the song is Spotifast's
+std::atomic<bool> lastSourcePlayer{false}; // which source the pill showed last, for when both are quiet
 std::atomic<DWORD> playerPid{0};
 // `--demo a.png|b.png`: plays those covers to a drummer of its own, glides, and films itself.
 constexpr int FILM = 300;
@@ -115,6 +117,91 @@ double position(const Song& s) {
 void command(int c) {
     { std::lock_guard l(mu); cmds |= c; }
     SetEvent(wake);
+}
+
+// ---- the two sources of the pill ------------------------------------------
+// The compact pill is one player with two forms. Its large form is the media
+// player window; when that window is away, the pill follows its video. When
+// Windows plays music instead, it follows the music session as before.
+
+Song currentMusic() {
+    std::lock_guard l(mu);
+    Song s;
+    s.title = song.title; s.artist = song.artist; s.playing = song.playing; s.any = song.any;
+    s.pos = song.pos; s.dur = song.dur; s.at = song.at;
+    return s;
+}
+
+bool leadsPlayer(const Song& m, const PlaybackSnapshot& ps) {
+    if (!(ps.ready && ps.hasMedia && ps.dur > 0)) return false;
+    if (ps.playing) { lastSourcePlayer = true; return true; }
+    if (m.playing) { lastSourcePlayer = false; return false; }
+    return lastSourcePlayer.load();
+}
+
+// The song the pill draws right now. `knownArtNo` lets it copy the cover only
+// when it changed; the player has no cover of its own (the Glass stays clear).
+Song displaySong(int knownArtNo, bool& fromPlayer, PlaybackSnapshot* psOut = nullptr) {
+    PlaybackSnapshot ps = playerSnapshot();
+    Song m;
+    {
+        std::lock_guard l(mu);
+        m.title = song.title; m.artist = song.artist; m.playing = song.playing; m.any = song.any;
+        m.pos = song.pos; m.dur = song.dur; m.at = song.at; m.artNo = song.artNo;
+        if (song.artNo != knownArtNo) m.art = song.art;
+    }
+    fromPlayer = leadsPlayer(m, ps);
+    if (psOut) *psOut = ps;
+    if (!fromPlayer) return m;
+    Song s;
+    s.title = ps.title.empty() ? L"Velo Player" : ps.title;
+    s.artist = say(L"Velo \u00b7 Player", L"Velo \u00b7 \u041f\u043b\u0435\u0435\u0440");
+    s.any = true;
+    s.playing = ps.playing;
+    s.dur = ps.dur;
+    double p = ps.pos + (ps.playing ? std::max(0.0, playerMonoNow() - ps.at) : 0.0);
+    s.pos = ps.dur > 0 ? std::clamp(p, 0.0, ps.dur) : std::max(0.0, p);
+    s.at = ticks();
+    s.artNo = -2; // no cover: clears any album-art dye
+    return s;
+}
+
+void uiTogglePlay() {
+    Song m = currentMusic();
+    PlaybackSnapshot ps = playerSnapshot();
+    if (leadsPlayer(m, ps)) {
+        playerSetPlaying(!ps.playing);
+        playerSendCommand(L"toggle");
+        lastSourcePlayer = true;
+    } else {
+        { std::lock_guard g(mu); song.pos = position(song); song.at = ticks(); song.playing = !song.playing; }
+        command(CPlay);
+    }
+}
+
+void uiStep(int dir) {
+    Song m = currentMusic();
+    if (leadsPlayer(m, playerSnapshot())) {
+        playerSendSeekBy(dir < 0 ? -10 : 10);
+        lastSourcePlayer = true;
+    } else {
+        command(dir < 0 ? CPrev : CNext);
+    }
+}
+
+void uiSeek(double frac) {
+    frac = std::clamp(frac, 0.0, 1.0);
+    Song m = currentMusic();
+    PlaybackSnapshot ps = playerSnapshot();
+    if (leadsPlayer(m, ps)) {
+        if (ps.dur > 0) {
+            playerSeekTo(frac * ps.dur);
+            lastSourcePlayer = true;
+        }
+    } else {
+        { std::lock_guard g(mu); song.pos = cmdSeek = song.dur * frac; song.at = ticks(); cmds |= CSeek; }
+        SetEvent(wake);
+    }
 }
 
 // ---- the player -----------------------------------------------------------
@@ -172,7 +259,7 @@ void mediaThread() {
                     WaitForSingleObject(wake, 60);
                     continue;
                 }
-                sounding = false;
+                musicOn = false;
                 std::lock_guard l(mu);
                 if (song.any) { int no = song.artNo + 1; song = Song{}; song.artNo = no; }
                 key.clear();
@@ -215,7 +302,7 @@ void mediaThread() {
                         }
                     }
                 }
-                sounding = playing;
+                musicOn = playing;
                 std::lock_guard l(mu);
                 if (fresh) { song.title = ti; song.artist = ar; }
                 song.any = !ti.empty();
@@ -274,15 +361,17 @@ ComPtr<IAudioClient> openSpeakers(WAVEFORMATEX& f) {
 void hearingThread() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     auto quiet = [] { ear.bass = ear.mid = ear.treb = 0; };
+    auto soundNow = [] { return musicOn.load() || playerOn.load(); };
+    auto targetPid = [&]() -> DWORD { return ours && !playerOn.load() ? playerPid.load() : 0; };
     ULONGLONG heard = 0;
     auto listen = [&] { // opening them takes a moment, so a gap between songs does not close them
-        if (sounding) heard = GetTickCount64();
+        if (soundNow()) heard = GetTickCount64();
         return run && wanted && heard && GetTickCount64() - heard < 8000;
     };
     while (run) {
         if (!listen()) { quiet(); Sleep(120); continue; }
         WAVEFORMATEX f{};
-        DWORD pid = ours ? playerPid.load() : 0;
+        DWORD pid = targetPid(); // Spotifast alone when it plays; otherwise the speakers, video in the big player included
         auto c = pid ? openProcess(pid, f) : nullptr;
         if (!c) c = openSpeakers(f);
         ComPtr<IAudioCaptureClient> cap;
@@ -294,10 +383,10 @@ void hearingThread() {
         double e[3]{};
         int n = 0;
         ULONGLONG beatAt = 0;
-        while (listen() && pid == (ours ? playerPid.load() : 0)) {
+        while (listen() && pid == targetPid()) {
             UINT32 ready = 0;
             if (FAILED(cap->GetNextPacketSize(&ready))) break;
-            if (!ready) { if (!sounding) quiet(); Sleep(4); continue; }
+            if (!ready) { if (!soundNow()) quiet(); Sleep(4); continue; }
             BYTE* data;
             UINT32 frames;
             DWORD flags;
@@ -573,7 +662,7 @@ void drawUi(Gfx& g, const Song& s, int hov) {
         b->SetOpacity(a);
         g.rt->DrawText(t.c_str(), UINT32(t.size()), f, D2D1::RectF(102, y, 306, y + h), b, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     };
-    text(s.any ? s.title : L"Liquid Pill", g.f1.Get(), 20, 25, 1);
+    text(s.any ? s.title : L"Velo", g.f1.Get(), 20, 25, 1);
     text(s.any ? s.artist : say(L"play something", L"включи музыку"), g.f2.Get(), 43, 20, .9f);
     b->SetOpacity(1);
     auto tri = [&](D2D1_POINT_2F a, D2D1_POINT_2F c, D2D1_POINT_2F e) {
@@ -777,7 +866,7 @@ bool takeFrame(Gfx& g, UINT wait, const RECT& around) {
     return touch;
 }
 
-// The pill over the desktop round it, as shot.png. Only by `LiquidPill.exe --shot`:
+// The pill over the desktop round it, as shot.png. Only by `Velo.exe --shot`:
 // screenshots leave the window out, so this is the one way to see it in a file.
 void savePng(Gfx& g, const wchar_t* name) {
     auto grab = [&](ID3D11Texture2D* src, UINT w, UINT h) {
@@ -864,13 +953,9 @@ void draw() {
         }
         RECT cr{r.left - M, r.top - M, r.left - M + g.cw, r.top - M + g.ch};
         if (g.dup && MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST) != g.mon) { g.dup.Reset(); g.retry = 0; }
-        Song s;
-        {
-            std::lock_guard l(mu);
-            if (song.artNo != artNo) s.art = song.art;
-            s.title = song.title; s.artist = song.artist; s.playing = song.playing; s.any = song.any;
-            s.pos = song.pos; s.dur = song.dur; s.at = song.at; s.artNo = song.artNo;
-        }
+        bool fromPlayer = false;
+        Song s = displaySong(artNo, fromPlayer);
+        bool artChange = fromPlayer ? artNo != -2 : s.artNo != artNo;
         bool anim = s.playing || over || play > .01f || in > .01f || seeking || drag || wave < 1 || melt < 1 || pop < .999f || open < .999f || !wanted;
         UINT wait = drag ? 0 : anim ? 5 : 60;
         if (!g.dup && !openDup(g)) Sleep(wait);
@@ -883,15 +968,15 @@ void draw() {
         std::wstring now = s.title + L"\n" + s.artist + (s.playing ? L"1" : L"0") + (over ? L"1" : L"0") + (hv == Close ? L"1" : L"0") + (hv == Resize ? L"1" : L"0") + (s.any ? L"1" : L"0");
         bool ui = now != shown;
         float dt = float(seconds(ticks() - last));
-        if (!(capStale || ui || restyle || s.artNo != artNo || shot || (anim && dt > .0105f) || dt > 1)) {
+        if (!(capStale || ui || restyle || artChange || shot || (anim && dt > .0105f) || dt > 1)) {
             if (drag) DwmFlush();
             continue;
         }
         last = ticks();
         lastStyle = st;
         dt = std::min(dt, .1f);
-        if (s.artNo != artNo) {
-            artNo = s.artNo;
+        if (artChange) {
+            artNo = fromPlayer ? -2 : s.artNo;
             Tint next;
             melt = g.artV ? 0.f : 1.f;
             if (loadArt(g, s.art, next) && memcmp(&next, &is, sizeof next)) { was = is; is = next; wave = 0; }
@@ -988,7 +1073,7 @@ void renderThread() {
             draw();
         } catch (const winrt::hresult_error& e) {
             wchar_t b[80];
-            swprintf_s(b, L"LiquidPill: %08X\n", unsigned(e.code()));
+            swprintf_s(b, L"Velo: %08X\n", unsigned(e.code()));
             OutputDebugStringW(b);
             Sleep(800);
         }
@@ -1087,8 +1172,29 @@ void bringForward(HWND h) {
     SendInput(1, &i, sizeof i);
     SetForegroundWindow(h);
 }
+// The big player (our embedded media player) and the compact pill are one
+// player in two sizes. Opening the big one hides the pill; folding it away or
+// minimizing it brings the pill back.
+void openPlayer() {
+    lastSourcePlayer = true;
+    if (playerOpen()) {
+        bringForward(playerHwnd());
+        hidePill();
+    }
+}
+void onPlayerCollapseRequest() {
+    playerCollapse();
+    showPill();
+    bringForward(wnd);
+}
+void onPlayerStateChanged() {
+    PlaybackSnapshot ps = playerSnapshot();
+    playerOn = ps.playing;
+    if (ps.playing) lastSourcePlayer = true;
+}
 ULONGLONG insist = 0; // till when the big window is to be in front
 void toBig() {
+    if (playerExpanded()) playerCollapse();
     findBig();
     bool running = playerTray();
     AllowSetForegroundWindow(ASFW_ANY);
@@ -1119,18 +1225,31 @@ void toPill() {
     SetForegroundWindow(wnd);
 }
 HWND playerTray();
-// Ctrl+M is ours only while Spotifast or the pill is in use; other programs keep theirs.
+// Ctrl+M is ours only while Spotifast, the big player or the pill is in use; other programs keep theirs.
 void watch() {
     static int beat = 0;
+    static bool playerWasDown = false;
     if (++beat % 14 == 0) playerTray();
     if (leaving && !IsWindow(leaving)) { // as it goes, Windows hands the focus to a neighbour
         leaving = nullptr;
         if (wanted) bringForward(wnd);
     }
     HWND f = GetForegroundWindow();
-    bool atBig = f && f != wnd && f != leaving && isPlayer(f) && isBig(f);
+    // The big player and the compact pill trade places: minimize the player (or
+    // fold it with Pill / Ctrl+M) and the pill takes over; restore it from the
+    // taskbar and the pill steps aside again.
+    HWND pw = playerHwnd();
+    bool pOpen = pw && IsWindowVisible(pw);
+    bool pDown = pOpen && IsIconic(pw);
+    if (pOpen) {
+        if (pDown && !playerWasDown) showPill();
+        else if (!pDown && playerWasDown && wanted) hidePill();
+    }
+    playerWasDown = pDown;
+    bool atPlayer = pOpen && !pDown && f == pw;
+    bool atBig = f && f != wnd && f != leaving && f != pw && isPlayer(f) && isBig(f);
     if (atBig) big = f;
-    bool want = atBig || (wanted && (f == wnd || over));
+    bool want = atBig || atPlayer || (wanted && (f == wnd || over));
     if (want && !keyOn) keyOn = RegisterHotKey(wnd, 1, MOD_CONTROL | MOD_NOREPEAT, 'M');
     if (!want && keyOn) { UnregisterHotKey(wnd, 1); keyOn = false; }
     if (big && IsWindow(big)) {
@@ -1235,24 +1354,15 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (resizeDrag) { resizeDrag = false; SetCursor(LoadCursorW(nullptr, IDC_SIZENWSE)); SetTimer(h, 2, 60, nullptr); return 0; }
         if (dragging) { dragging = false; SetTimer(h, 2, 60, nullptr); return 0; }
         if (seeking) {
-            {
-                std::lock_guard g(mu);
-                song.pos = cmdSeek = song.dur * frac();
-                song.at = ticks();
-                cmds |= CSeek;
-            }
             seeking = false;
-            SetEvent(wake);
+            uiSeek(frac());
             return 0;
         }
         if (at(x, y) != was) return 0;
-        if (was == Play) {
-            { std::lock_guard g(mu); song.pos = position(song); song.at = ticks(); song.playing = !song.playing; }
-            command(CPlay);
-        }
-        if (was == Prev) command(CPrev);
-        if (was == Next) command(CNext);
-        if (was == Cover) toBig();
+        if (was == Play) uiTogglePlay();
+        if (was == Prev) uiStep(-1);
+        if (was == Next) uiStep(1);
+        if (was == Cover) openPlayer();
         if (was == Close) hidePill();
         return 0;
     }
@@ -1266,7 +1376,9 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             AppendMenuW(sm, i == curStyle ? MF_CHECKED : 0, 10 + i, say(styleNamesEn[i], styleNamesRu[i]));
         AppendMenuW(k, MF_POPUP, reinterpret_cast<UINT_PTR>(sm), say(L"Style", L"Стиль"));
         AppendMenuW(k, 0, 5, say(L"Reset size", L"Сбросить размер"));
-        AppendMenuW(k, 0, 2, say(L"Open Spotifast\tCtrl+M", L"Открыть Spotifast\tCtrl+M"));
+        AppendMenuW(k, 0, 6, say(L"Open player\tCtrl+M", L"Открыть плеер\tCtrl+M"));
+        if (big || !playerExe.empty() || playerTray())
+            AppendMenuW(k, 0, 2, say(L"Open Spotifast", L"Открыть Spotifast"));
         AppendMenuW(k, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(k, 0, 4, say(L"Hide", L"Спрятать"));
         AppendMenuW(k, 0, 3, say(L"Quit", L"Выйти совсем"));
@@ -1277,6 +1389,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         DestroyMenu(k);
         if (c == 1) { SetWindowPos(h, top ? HWND_NOTOPMOST : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); save(); }
         if (c == 2) toBig();
+        if (c == 6) openPlayer();
         if (c == 4) hidePill();
         if (c == 3) DestroyWindow(h);
         if (c == 5) {
@@ -1291,6 +1404,7 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_SHOT: shot = true; return 0;
     case WM_SHOWPILL: showPill(); return 0;
+    case WM_SHOWPLAYER: openPlayer(); return 0;
     case WM_CLOSE: hidePill(); return 0; // Alt+F4
     case WM_LEAVE: DestroyWindow(h); return 0;
     case WM_TRACE: trace = 800; return 0;
@@ -1300,14 +1414,17 @@ LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     case WM_HOTKEY: {
         HWND f = GetForegroundWindow();
-        if (f != h && isPlayer(f) && isBig(f)) { big = f; toPill(); } else toBig();
+        HWND pw = playerHwnd();
+        if (f && f != h && f != pw && isPlayer(f) && isBig(f)) { big = f; toPill(); }
+        else if (pw && f == pw && !IsIconic(pw)) onPlayerCollapseRequest();
+        else openPlayer();
         return 0;
     }
     case WM_KEYDOWN:
         if (l & (1 << 30)) return 0; // held down
-        if (w == VK_SPACE) { { std::lock_guard g(mu); song.pos = position(song); song.at = ticks(); song.playing = !song.playing; } command(CPlay); }
-        if (w == VK_LEFT) command(CPrev);
-        if (w == VK_RIGHT) command(CNext);
+        if (w == VK_SPACE) uiTogglePlay();
+        if (w == VK_LEFT) uiStep(-1);
+        if (w == VK_RIGHT) uiStep(1);
         if (w == VK_ESCAPE) hidePill();
         return 0;
     case WM_DESTROY:
@@ -1347,7 +1464,7 @@ void demoThread() {
             PathRemoveExtensionW(name);
             std::lock_guard l(mu);
             song.title = name;
-            song.artist = L"Liquid Pill";
+            song.artist = L"Velo";
             song.any = song.playing = true;
             song.dur = 190;
             song.pos = 30 + k * 41;
@@ -1371,22 +1488,24 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
         demo = d + 7;
         std::erase(demo, L'"');
     }
-    if (HWND o = FindWindowW(L"LiquidPill", nullptr)) {
+    bool startPlayer = wcsstr(cmd, L"--player") != nullptr; // open straight as the big player
+    if (HWND o = FindWindowW(L"Velo", nullptr)) {
         if (wcsstr(cmd, L"--shot")) PostMessageW(o, WM_SHOT, 0, 0);
         if (wcsstr(cmd, L"--trace")) PostMessageW(o, WM_TRACE, 0, 0);
         if (wcsstr(cmd, L"--quit")) PostMessageW(o, WM_LEAVE, 0, 0);
-        if (!wcsstr(cmd, L"--")) PostMessageW(o, WM_SHOWPILL, 0, 0);
+        if (startPlayer) PostMessageW(o, WM_SHOWPLAYER, 0, 0);
+        else if (!wcsstr(cmd, L"--")) PostMessageW(o, WM_SHOWPILL, 0, 0);
         return 0;
     }
     if (wcsstr(cmd, L"--shot") || wcsstr(cmd, L"--quit")) return 0;
-    wanted = !wcsstr(cmd, L"--hidden"); // waits for Ctrl+M in Spotifast
+    wanted = !wcsstr(cmd, L"--hidden") && !startPlayer; // waits for Ctrl+M in Spotifast
     winrt::init_apartment(winrt::apartment_type::single_threaded);
     wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     showEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     WNDCLASSEXW c{sizeof c};
     c.lpfnWndProc = proc;
     c.hInstance = hi;
-    c.lpszClassName = L"LiquidPill";
+    c.lpszClassName = L"Velo";
     c.hIcon = LoadIconW(hi, MAKEINTRESOURCEW(1));
     RegisterClassExW(&c);
     auto ini = iniPath();
@@ -1399,21 +1518,23 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
     bool top = GetPrivateProfileIntW(L"pill", L"top", 1, ini.c_str());
     RECT want{x + 60, y + 30, x + w - 60, y + h - 30};
     if (!MonitorFromRect(&want, MONITOR_DEFAULTTONULL)) { x = mid; y = 40; }
-    wnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (top ? WS_EX_TOPMOST : 0), L"LiquidPill", L"Liquid Pill", WS_POPUP, x, y, w, h, nullptr, nullptr, hi, nullptr);
+    wnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (top ? WS_EX_TOPMOST : 0), L"Velo", L"Velo", WS_POPUP, x, y, w, h, nullptr, nullptr, hi, nullptr);
     if (!wnd) return 1;
     if (!SetWindowDisplayAffinity(wnd, WDA_EXCLUDEFROMCAPTURE)) {
-        MessageBoxW(nullptr, say(L"Windows would not leave this window out of screen captures, and the glass would only see itself. Windows 10 version 2004 or newer is needed.", L"Винда не дала спрятать таблетку от захвата экрана, стекло увидело бы само себя. Нужна Windows 10 версии 2004 или новее."), L"Liquid Pill", MB_ICONERROR);
+        MessageBoxW(nullptr, say(L"Windows would not leave this window out of screen captures, and the glass would only see itself. Windows 10 version 2004 or newer is needed.", L"Винда не дала спрятать таблетку от захвата экрана, стекло увидело бы само себя. Нужна Windows 10 версии 2004 или новее."), L"Velo", MB_ICONERROR);
         return 1;
     }
     wchar_t exe[MAX_PATH]{};
     GetPrivateProfileStringW(L"pill", L"player", L"", exe, MAX_PATH, ini.c_str());
     if (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES && !_wcsicmp(PathFindFileNameW(exe), L"spotifast.exe")) playerExe = exe;
+    playerInit(hi);
     if (wanted) ShowWindow(wnd, SW_SHOWNOACTIVATE);
     findBig();
     playerTray();
     SetTimer(wnd, 1, 150, nullptr);
     std::thread a(demo.empty() ? mediaThread : demoThread), b(renderThread), e;
     if (demo.empty()) e = std::thread(hearingThread);
+    if (startPlayer) openPlayer();
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         TranslateMessage(&m);
@@ -1421,6 +1542,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
     }
     run = false;
     SetEvent(wake);
+    SetEvent(showEv);
+    playerShutdown();
     a.join();
     b.join();
     if (e.joinable()) e.join();

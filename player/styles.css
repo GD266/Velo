@@ -1,4 +1,4 @@
-/* Liquid Pill — Player
+/* Velo — Player
    The pill, the play button and their liquid glass are drawn by the WebGL
    overlay (see app.js). Everything here is layout, typography and the
    lightweight chips at the top. */
@@ -16,6 +16,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html,
 body {
@@ -423,10 +424,10 @@ body.seeking .seek-knob {
   transition: opacity .18s ease, transform .28s var(--ease);
 }
 
-.icon-play { transform: translateX(1.5px); }
 .icon-pause { opacity: 0; transform: scale(.45); }
 
-body.playing .icon-play { opacity: 0; transform: translateX(1.5px) scale(.45); }
+/* Both glyphs sit on the circle's centre; only opacity and scale animate. */
+body.playing .icon-play { opacity: 0; transform: scale(.45); }
 body.playing .icon-pause { opacity: 1; transform: none; }
 
 /* ---- Drop hint and toast ---------------------------------------------- */
