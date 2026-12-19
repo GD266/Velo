@@ -207,6 +207,7 @@ void handleMessage(const wchar_t* raw) {
             ps.hasMedia = jbool(obj, L"hasMedia", false);
             ps.ready = true;
             ps.fullscreen = fullscreen;
+            ps.thumbnail = jstr(obj, L"thumbnail", L"");
             ps.at = mono();
             {
                 std::lock_guard l(snapMu);
@@ -227,10 +228,12 @@ struct EnvHandler;
 struct CtrlHandler;
 struct MsgHandler;
 struct NavHandler;
+struct PermHandler;
 winrt::com_ptr<EnvHandler> envHandler;
 winrt::com_ptr<CtrlHandler> ctrlHandler;
 winrt::com_ptr<MsgHandler> msgHandler;
 winrt::com_ptr<NavHandler> navHandler;
+winrt::com_ptr<PermHandler> permHandler;
 
 void failAsync(HRESULT hr) {
     starting = false;
@@ -271,6 +274,25 @@ struct MsgHandler : winrt::implements<MsgHandler, ICoreWebView2WebMessageReceive
 
 struct NavHandler : winrt::implements<NavHandler, ICoreWebView2NavigationCompletedEventHandler> {
     HRESULT __stdcall Invoke(ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*) noexcept override {
+        return S_OK;
+    }
+};
+
+// The page is local to Velo and only reads the videos the user picks; don't
+// show WebView2's "Allow this site to view and copy files?" prompt for it.
+struct PermHandler : winrt::implements<PermHandler, ICoreWebView2PermissionRequestedEventHandler> {
+    HRESULT __stdcall Invoke(ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) noexcept override {
+        if (!args) return S_OK;
+        COREWEBVIEW2_PERMISSION_KIND kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+        if (FAILED(args->get_PermissionKind(&kind)) || kind != COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE) return S_OK;
+        LPWSTR uri = nullptr;
+        if (FAILED(args->get_Uri(&uri)) || !uri) return S_OK;
+        const bool ours = wcsncmp(uri, L"https://velo.local/", 19) == 0 || wcsncmp(uri, L"file:///", 8) == 0;
+        CoTaskMemFree(uri);
+        if (!ours) return S_OK;
+        args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+        ComPtr<ICoreWebView2PermissionRequestedEventArgs2> args2;
+        if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args2))) && args2) args2->put_Handled(TRUE);
         return S_OK;
     }
 };
@@ -318,6 +340,8 @@ HRESULT __stdcall CtrlHandler::Invoke(HRESULT hr, ICoreWebView2Controller* c) no
     webview->add_WebMessageReceived(msgHandler.get(), &tok);
     navHandler = winrt::make_self<NavHandler>();
     webview->add_NavigationCompleted(navHandler.get(), &tok);
+    permHandler = winrt::make_self<PermHandler>();
+    webview->add_PermissionRequested(permHandler.get(), &tok);
 
     resizeBounds();
     controller->put_IsVisible(TRUE);
@@ -497,6 +521,7 @@ void playerShutdown() {
     environment.Reset();
     msgHandler = nullptr;
     navHandler = nullptr;
+    permHandler = nullptr;
     ctrlHandler = nullptr;
     envHandler = nullptr;
     if (wnd) {

@@ -123,16 +123,16 @@ float4 ps(V v) : SV_Target {
     float near = exp(-far * far / 5200.0);
     float thick = (sty == 4 ? 0.12 : sty == 1 ? 0.42 : 0.34) + 1.25 * t * t + 0.55 * near + 0.22 * beat.w + 0.10 * beat.x;
     float3 through = exp(-thick * (1.0 - dt_) * 1.15);
-    float lit = ((sty == 4 ? 0.20 : 0.13) + 0.26 * t * t + 0.22 * near + 0.12 * beat.w + 0.06 * beat.x) * lerp(1, 0.45, bright);
+    float lit = ((sty == 4 ? 0.14 : 0.09) + 0.18 * t * t + 0.15 * near + 0.08 * beat.w + 0.04 * beat.x) * lerp(1, 0.45, bright);
     col = col * through + dt_ * lit * (1 - 0.35 * col);
     col += (A * 0.6 + 0.4) * crest * 0.30 + (tint * 0.7 + 0.3) * wave_ * 0.15;
 
     float L = dot(n, light);
-    float3 shine = lerp(1, tint, 0.28);
+    float3 shine = lerp(1, tint, 0.12);
     // the pill's rim
     float hair = saturate(1 - abs(d + 0.8) / 1.1);
     col = lerp(col, lerp(film(atan2(n.y, n.x) / PI2 + c.x / 420 + T * 0.02), tint, 0.5), 0.14 * t * t * t * t);
-    col += shine * (hair * (0.22 + 0.62 * L * L + 0.22 * beat.w) + t * t * t * (0.05 + 0.20 * saturate(L) * saturate(L)) + 0.05 * saturate(1 - (c.y + 46) / 34));
+    col += shine * (hair * 0.05 + t * t * t * (0.03 + 0.10 * saturate(L) * saturate(L)) + 0.03 * saturate(1 - (c.y + 46) / 34));
 
     // style finish
     if (sty == 1) col = lerp(col, lerp(tint, float3(0.86, 0.89, 0.94), 0.55), 0.20);
@@ -188,5 +188,5 @@ float4 ps(V v) : SV_Target {
     col = lerp(col, p.x < 92 ? 1 : ink, ui.SampleLevel(ls, uv, 0).a * seen);
 
     col = saturate(col);
-    return float4(col * inside, inside + shadow * (1 - inside));
+    return float4(col * inside, saturate((inside + shadow * (1 - inside)) * 0.80));
 }

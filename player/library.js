@@ -29,6 +29,7 @@
     search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
     upload: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V6M8 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 15.5v2A2.5 2.5 0 0 0 7 20h10a2.5 2.5 0 0 0 2.5-2.5v-2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
     plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>',
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   };
 
   const ui = { onOpen: null, toast: () => {} };
@@ -41,9 +42,12 @@
     dismissed: new Set(),    // ids removed from a folder that the folder has not brought back
     sessionFiles: new Map(), // id -> File for picks that have no persistable handle
     view: 'home',            // 'home' | 'library'
+    libraryTab: 'videos',    // 'videos' | 'folders'
     folderFilter: 'all',
+    folderPath: '',          // sub-folder inside folderFilter, e.g. 'PHONK/2024'
+    collapsed: new Set(),    // root folders folded in Video folders view
     query: '',
-    sort: 'recent',          // 'recent' | 'name' | 'duration'
+    sort: 'recent',          // 'recent' | 'modified' | 'name' | 'duration'
     scanning: new Map(),     // token -> status label
     picking: false,
     dragDepth: 0,
@@ -82,6 +86,30 @@
     return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
   }
 
+  function formatDate(stamp) {
+    const t = Number(stamp) || 0;
+    if (!t) return '';
+    try {
+      return new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric' });
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function normalizeRel(path) {
+    return String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  }
+
+  function dirOfRel(relPath) {
+    const rel = normalizeRel(relPath);
+    const i = rel.lastIndexOf('/');
+    return i >= 0 ? rel.slice(0, i) : '';
+  }
+
+  function compareNames(a, b) {
+    return String(a || '').localeCompare(String(b || ''), undefined, { numeric: true, sensitivity: 'base' });
+  }
+
   function fmtTotal(seconds) {
     if (!Number.isFinite(seconds) || seconds < 60) return `${Math.round(seconds || 0)} sec`;
     const mins = Math.round(seconds / 60);
@@ -91,22 +119,8 @@
     return m ? `${h} h ${m} min` : `${h} h`;
   }
 
-  function extOf(name) {
-    const m = /\.([^.]+)$/.exec(String(name || ''));
-    return m ? m[1].toUpperCase() : 'VIDEO';
-  }
-
-  function qualityLabel(w, h) {
-    if (!w || !h) return '';
-    if (h >= 2000) return '4K';
-    return `${Math.round(h / 2) * 2}p`;
-  }
-
-  function formatSize(bytes) {
-    if (!Number.isFinite(bytes) || bytes <= 0) return '';
-    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-    if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
-    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  function stripExt(name) {
+    return String(name || '').replace(/\.[^.]+$/, '') || String(name || '');
   }
 
   function h(tag, cls, text) {
@@ -193,6 +207,7 @@
       folderName: v.folderName || '',
       relPath: v.relPath || '',
       size: v.size || 0,
+      mtime: v.mtime || 0,
       mime: v.mime || '',
       duration: v.duration || 0,
       width: v.width || 0,
@@ -216,6 +231,7 @@
       name: f.name,
       handle: f.handle,
       addedAt: f.addedAt || Date.now(),
+      dirs: Array.isArray(f.dirs) ? f.dirs : [],
     });
   }
 
@@ -316,6 +332,7 @@
         const file = v.handle ? await v.handle.getFile() : state.sessionFiles.get(v.id);
         if (!file) throw new Error('file is gone');
         v.size = file.size || 0;
+        v.mtime = file.lastModified || v.mtime || 0;
         v.mime = file.type || '';
         const meta = await inspectVideo(file);
         v.duration = meta.duration || 0;
@@ -336,6 +353,32 @@
       state.scanning.delete(token);
       queueRender();
     });
+  }
+
+  async function queueMtimes(items) {
+    const queue = (items || []).filter((v) => v && v.handle && !v.mtime);
+    if (!queue.length) return;
+    let changed = false;
+    await runPool(queue, 4, async (v) => {
+      try {
+        const file = await v.handle.getFile();
+        if (!file) return;
+        let dirty = false;
+        if (file.lastModified && !v.mtime) {
+          v.mtime = file.lastModified;
+          dirty = true;
+        }
+        if (!v.size && file.size) {
+          v.size = file.size;
+          dirty = true;
+        }
+        if (dirty) {
+          changed = true;
+          await saveVideo(v);
+        }
+      } catch (err) { /* permission or file went away */ }
+    });
+    if (changed) queueRender();
   }
 
   // ---- folder scanning -----------------------------------------------------
@@ -363,19 +406,21 @@
     catch (err) { return false; }
   }
 
-  async function walkFolder(dir, prefix, depth, found, flags) {
+  async function walkFolder(dir, prefix, depth, found, dirs, flags) {
     if (depth > MAX_SCAN_DEPTH) { flags.truncated = true; return; }
     let it;
     try { it = dir.values(); } catch (err) { flags.errors = true; return; }
     try {
       for await (const entry of it) {
-        if (found.length >= MAX_SCAN_VIDEOS) { flags.truncated = true; break; }
         const name = entry.name || '';
         if (!name) continue;
         if (entry.kind === 'directory') {
           if (name.startsWith('.') || name.startsWith('$') || name === 'System Volume Information') continue;
-          await walkFolder(entry, prefix ? `${prefix}/${name}` : name, depth + 1, found, flags);
+          const rel = prefix ? `${prefix}/${name}` : name;
+          if (dirs) dirs.push(rel);
+          await walkFolder(entry, rel, depth + 1, found, dirs, flags);
         } else if (entry.kind === 'file' && !name.startsWith('.') && isVideoName(name)) {
+          if (found.length >= MAX_SCAN_VIDEOS) { flags.truncated = true; continue; }
           found.push({ relPath: prefix ? `${prefix}/${name}` : name, name, handle: entry });
         }
       }
@@ -405,11 +450,15 @@
       folder.needsPermission = false;
 
       const found = [];
+      const foundDirs = [];
       const flags = { truncated: false, errors: false };
-      await walkFolder(folder.handle, '', 0, found, flags);
+      await walkFolder(folder.handle, '', 0, found, foundDirs, flags);
       truncated = flags.truncated;
       if (folder._removed || !state.folders.includes(folder)) return { added: 0, removed: 0, error: false };
       const complete = !truncated && !flags.errors;
+      folder.dirs = complete
+        ? foundDirs
+        : Array.from(new Set([...(folder.dirs || []), ...foundDirs]));
 
       const previous = state.videos.filter((v) => v.folderId === folder.id && v.source === 'folder');
       const existingByRel = new Map(previous.map((v) => [v.relPath, v]));
@@ -438,6 +487,7 @@
             folderName: folder.name,
             relPath: item.relPath,
             size: 0,
+            mtime: 0,
             mime: '',
             duration: 0,
             width: 0,
@@ -466,12 +516,12 @@
       }
 
       added = created.length;
-      await Promise.all(created.map((v) => saveVideo(v)));
+      await Promise.all([...created.map((v) => saveVideo(v)), saveFolder(folder)]);
       folder.lastScan = Date.now();
       if (created.length) {
         queueMetadata(created, `Preparing ${plural(created.length, 'video')} from “${folder.name}”…`);
       }
-      if (truncated) toast(`Showing the first ${MAX_SCAN_VIDEOS} videos in “${folder.name}”`, 3200);
+      if (truncated && !refresh) toast(`Showing the first ${MAX_SCAN_VIDEOS} videos in “${folder.name}”`, 3200);
       return { added, removed, error: false, truncated, refresh };
     } catch (err) {
       console.warn('[Velo] folder scan failed:', folder.name, err);
@@ -525,6 +575,7 @@
         folderName: '',
         relPath: '',
         size: 0,
+        mtime: 0,
         mime: '',
         duration: 0,
         width: 0,
@@ -555,7 +606,9 @@
       if (!isVideoFile(file)) { skipped++; continue; }
       const id = 's-' + uid();
       state.sessionFiles.set(id, file);
-      const rel = file.webkitRelativePath || '';
+      const webkitRel = String(file.webkitRelativePath || '');
+      const slash = webkitRel.indexOf('/');
+      const rel = folder ? (slash >= 0 ? webkitRel.slice(slash + 1) : (file.name || '')) : '';
       const v = {
         id,
         name: file.name || 'Video',
@@ -565,6 +618,7 @@
         folderName: folder ? folder.name : '',
         relPath: rel,
         size: file.size || 0,
+        mtime: file.lastModified || 0,
         mime: file.type || '',
         duration: 0,
         width: 0,
@@ -600,6 +654,7 @@
       name: handle.name || 'Folder',
       handle,
       addedAt: Date.now(),
+      dirs: [],
     };
     state.folders.push(folder);
     await saveFolder(folder);
@@ -651,11 +706,14 @@
       if (!item.handle) continue;
       const handle = item.handle;
       if (handle.kind === 'directory') {
-        const before = state.videos.length;
+        const seen = new Set(state.videos.map((v) => v.id));
         const folder = await addFolderHandle(handle);
         if (folder) {
           folders++;
-          added += Math.max(0, state.videos.length - before);
+          const fresh = state.videos.filter((v) => v.folderId === folder.id && !seen.has(v.id));
+          const inFolder = state.videos.filter((v) => v.folderId === folder.id);
+          entries.push(...(fresh.length ? fresh : inFolder.slice(0, 1)));
+          added += fresh.length;
         }
       } else if (handle.kind === 'file') {
         const res = await addFileHandles([handle]);
@@ -675,17 +733,12 @@
 
   async function handleHomeDrop(collected) {
     const res = await adoptCollected(collected);
-    if (res.folders > 0) {
-      if (res.entries.length && res.added > 0) toast(`Added ${plural(res.added, 'video')} to your library`);
-      return res;
-    }
-    if (res.entries.length && res.added > 0) {
-      const extra = res.skipped ? ` · skipped ${res.skipped} non-video${res.skipped === 1 ? '' : 's'}` : '';
-      toast(`Added ${plural(res.added, 'video')} to your library${extra}`);
-    } else if (res.entries.length) {
-      toast('Already in your library');
+    if (res.entries.length) {
+      await playItem(res.entries[0]);
     } else if (res.skipped) {
       toast('Those files are not videos');
+    } else if (!res.folders) {
+      toast('That file is not a video');
     }
     return res;
   }
@@ -800,12 +853,13 @@
           const first = files[0];
           const rel = first.webkitRelativePath || first.name || '';
           const folderName = rel.includes('/') ? rel.split('/')[0] : 'Folder';
-          const folder = { id: 'dir-' + uid(), name: folderName, handle: null, addedAt: Date.now() };
+          const folder = { id: 'dir-' + uid(), name: folderName, handle: null, addedAt: Date.now(), dirs: [] };
           state.folders.push(folder);
           const res = await addSessionFiles(files.filter(isVideoFile), folder);
           if (res.added > 0) toast(`Added ${plural(res.added, 'video')} from “${folderName}”`);
           else toast(`No videos found in “${folderName}” yet`, 2200);
           queueRender();
+          if (res.entries && res.entries.length) await playItem(res.entries[0]);
           resolve(folder);
         })();
       };
@@ -843,7 +897,11 @@
         }
         throw err;
       }
-      await addFolderHandle(handle);
+      const folder = await addFolderHandle(handle);
+      if (folder) {
+        const first = state.videos.find((v) => v.folderId === folder.id);
+        if (first) await playItem(first);
+      }
     } catch (err) {
       console.warn('[Velo] add folder failed:', err);
       toast('Couldn’t add that folder');
@@ -864,7 +922,7 @@
       await idbPut('dismissed', { id: item.id, at: Date.now() });
     }
     queueRender();
-    toast(`Removed “${item.name}” from your library`, 2200);
+    toast(`Removed “${stripExt(item.name)}” from your library`, 2200);
   }
 
   async function removeFolder(folder) {
@@ -877,7 +935,10 @@
     for (const v of gone) {
       if (state.sessionFiles.has(v.id)) state.sessionFiles.delete(v.id);
     }
-    if (state.folderFilter === folder.id) state.folderFilter = 'all';
+    if (state.folderFilter === folder.id) {
+      state.folderFilter = 'all';
+      state.folderPath = '';
+    }
     await Promise.all([
       idbDelete('folders', folder.id),
       ...gone.filter((v) => v.source !== 'session').map((v) => idbDelete('videos', v.id)),
@@ -940,9 +1001,11 @@
   function sortedVideos(list) {
     const arr = [...list];
     if (state.sort === 'name') {
-      arr.sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: 'base' }));
+      arr.sort((a, b) => compareNames(a.name, b.name));
     } else if (state.sort === 'duration') {
-      arr.sort((a, b) => (b.duration || 0) - (a.duration || 0) || String(a.name).localeCompare(String(b.name)));
+      arr.sort((a, b) => (b.duration || 0) - (a.duration || 0) || compareNames(a.name, b.name));
+    } else if (state.sort === 'modified') {
+      arr.sort((a, b) => (b.mtime || b.addedAt || 0) - (a.mtime || a.addedAt || 0) || compareNames(a.name, b.name));
     } else {
       arr.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
     }
@@ -953,23 +1016,132 @@
     return state.videos.reduce((n, v) => n + (v.folderId === folderId ? 1 : 0), 0);
   }
 
-  function metaText(item) {
-    if (item._pending) return 'Reading video…';
-    const parts = [];
-    if (item.folderName) parts.push(item.folderName);
-    if (!item.folderName) parts.push(extOf(item.name));
-    const quality = qualityLabel(item.width, item.height);
-    if (quality) parts.push(quality);
-    const size = formatSize(item.size);
-    if (size) parts.push(size);
-    return parts.join(' · ') || extOf(item.name);
+  // ---- folder tree ---------------------------------------------------------
+
+  function makeTreeNode(path, name) {
+    return {
+      path,
+      name,
+      children: [],
+      videos: [],
+      totalCount: 0,
+      folderCount: 0,
+      mtime: 0,
+    };
+  }
+
+  function buildFolderTree(folder) {
+    const root = makeTreeNode('', folder.name || 'Folder');
+    const nodes = new Map([['', root]]);
+
+    function ensure(rawPath) {
+      const path = normalizeRel(rawPath);
+      if (!path) return root;
+      let node = nodes.get(path);
+      if (node) return node;
+      const parts = path.split('/');
+      const parent = ensure(parts.slice(0, -1).join('/'));
+      node = makeTreeNode(path, parts[parts.length - 1]);
+      parent.children.push(node);
+      nodes.set(path, node);
+      return node;
+    }
+
+    for (const raw of folder.dirs || []) {
+      if (normalizeRel(raw)) ensure(raw);
+    }
+    for (const v of state.videos) {
+      if (v.folderId !== folder.id) continue;
+      let rel = normalizeRel(v.relPath);
+      if (!rel) rel = v.name || '';
+      ensure(dirOfRel(rel)).videos.push(v);
+    }
+
+    function sortNode(node) {
+      let total = node.videos.length;
+      let folders = 0;
+      let mtime = 0;
+      for (const v of node.videos) mtime = Math.max(mtime, v.mtime || 0);
+      for (const child of node.children) {
+        sortNode(child);
+        total += child.totalCount;
+        folders += 1 + child.folderCount;
+        mtime = Math.max(mtime, child.mtime || 0);
+      }
+      if (state.sort === 'modified') {
+        node.children.sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || compareNames(a.name, b.name));
+      } else {
+        node.children.sort((a, b) => compareNames(a.name, b.name));
+      }
+      node.totalCount = total;
+      node.folderCount = folders;
+      node.mtime = mtime;
+    }
+
+    sortNode(root);
+    return root;
+  }
+
+  function findTreeNode(root, path) {
+    const norm = normalizeRel(path);
+    if (!norm || !root) return root || null;
+    let node = root;
+    for (const part of norm.split('/')) {
+      node = node.children.find((child) => child.name === part);
+      if (!node) return null;
+    }
+    return node;
+  }
+
+  function buildAllTrees() {
+    const trees = new Map();
+    for (const folder of state.folders) trees.set(folder.id, buildFolderTree(folder));
+    return trees;
+  }
+
+  function folderTotals(trees) {
+    let subfolders = 0;
+    for (const folder of state.folders) {
+      const root = trees.get(folder.id);
+      if (root) subfolders += root.folderCount;
+    }
+    return {
+      roots: state.folders.length,
+      subfolders,
+      total: state.folders.length + subfolders,
+    };
+  }
+
+  function collapseKey(scope, folderId, path) {
+    return `${scope}:${folderId}:${path || ''}`;
+  }
+
+  function isCollapsed(scope, folderId, path) {
+    return state.collapsed.has(collapseKey(scope, folderId, path));
+  }
+
+  function toggleCollapsed(scope, folderId, path) {
+    const key = collapseKey(scope, folderId, path);
+    if (state.collapsed.has(key)) state.collapsed.delete(key);
+    else state.collapsed.add(key);
+    queueRender();
+  }
+
+  function expandPath(scope, folderId, path) {
+    const parts = normalizeRel(path).split('/').filter(Boolean);
+    state.collapsed.delete(collapseKey(scope, folderId, ''));
+    let acc = '';
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      state.collapsed.delete(collapseKey(scope, folderId, acc));
+    }
   }
 
   function buildCard(item) {
     const card = h('div', 'video-card' + (item._pending ? ' is-pending' : ''));
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
-    card.setAttribute('aria-label', `Play ${item.name}`);
+    card.setAttribute('aria-label', `Play ${stripExt(item.name)}`);
     card.dataset.id = item.id;
 
     const thumb = h('div', 'card-thumb');
@@ -1006,9 +1178,9 @@
     thumb.append(remove);
 
     card.append(thumb);
-    const title = h('div', 'card-title', item.name);
-    title.title = item.name;
-    card.append(title, h('div', 'card-meta', metaText(item)));
+    const title = h('div', 'card-title', stripExt(item.name));
+    title.title = stripExt(item.name);
+    card.append(title);
 
     card.addEventListener('click', () => playItem(item));
     card.addEventListener('keydown', (e) => {
@@ -1092,19 +1264,26 @@
     return box;
   }
 
-  function buildFolderCard(folder) {
-    const count = countInFolder(folder.id);
+  function buildFolderCard(folder, node = null) {
+    const path = node ? node.path : '';
+    const label = node ? node.name : folder.name;
+    const count = node ? node.totalCount : countInFolder(folder.id);
+    const subCount = node ? node.folderCount : 0;
     const card = h('button', 'folder-card');
     card.type = 'button';
     card.dataset.folderOpen = folder.id;
+    card.dataset.openFolder = folder.id;
+    card.dataset.openPath = path;
+    card.title = path ? `${folder.name} / ${path}` : folder.name;
     const ic = h('span', 'folder-card-icon');
     ic.append(icon(ICONS.folder));
     const text = h('span', 'folder-card-text');
-    text.append(h('span', 'folder-card-name', folder.name));
-    const meta = plural(count, 'video') + (folder.needsPermission ? ' · access needed' : '');
-    text.append(h('span', 'folder-card-meta', meta));
+    text.append(h('span', 'folder-card-name', label));
+    const metaParts = [plural(count, 'video')];
+    if (subCount > 0) metaParts.push(plural(subCount, 'folder'));
+    if (!path && folder.needsPermission) metaParts.push('access needed');
+    text.append(h('span', 'folder-card-meta', metaParts.join(' · ')));
     card.append(ic, text, icon(ICONS.chevron));
-    card.addEventListener('click', () => openFolder(folder.id));
     return card;
   }
 
@@ -1114,6 +1293,7 @@
     select.setAttribute('aria-label', 'Sort videos');
     const opts = [
       ['recent', 'Newest first'],
+      ['modified', 'Date modified'],
       ['name', 'Name (A–Z)'],
       ['duration', 'Duration'],
     ];
@@ -1135,14 +1315,29 @@
     syncSearchUi();
   }
 
-  function openFolder(folderId) {
-    const folder = state.folders.find((f) => f.id === folderId);
+  function showAllVideos() {
     clearSearch();
     state.view = 'library';
-    state.folderFilter = folderId;
+    state.libraryTab = 'videos';
+    state.folderFilter = 'all';
+    state.folderPath = '';
     scrollHomeTop();
     queueRender();
-    if (folder && folder.needsPermission) scanFolder(folder, { request: true });
+  }
+
+  function openFolder(folderId, path = '') {
+    const folder = state.folders.find((f) => f.id === folderId);
+    if (!folder) return;
+    clearSearch();
+    state.view = 'library';
+    state.libraryTab = 'videos';
+    state.folderFilter = folderId;
+    state.folderPath = normalizeRel(path);
+    expandPath('tree', folderId, state.folderPath);
+    expandPath('side', folderId, state.folderPath);
+    scrollHomeTop();
+    queueRender();
+    if (folder.needsPermission) scanFolder(folder, { request: true });
   }
 
   function scrollHomeTop() {
@@ -1150,7 +1345,7 @@
     if (scroller) scroller.scrollTop = 0;
   }
 
-  function renderSidebar() {
+  function renderSidebar(trees) {
     const nav = $('.home-nav');
     if (nav) {
       nav.querySelectorAll('.nav-item').forEach((btn) => {
@@ -1167,30 +1362,74 @@
     if (!wrap || !list) return;
     wrap.hidden = state.folders.length === 0;
     const frag = document.createDocumentFragment();
-    for (const folder of state.folders) {
+
+    function appendNode(folder, node, depth) {
+      const isRoot = depth === 0;
+      const label = node.name;
       const row = h('div', 'side-folder-row');
-      if (state.view === 'library' && state.folderFilter === folder.id) row.classList.add('is-active');
-      if (folder.needsPermission) row.classList.add('needs-access');
+      row.style.setProperty('--depth', String(depth));
+      const exact = state.view === 'library' && state.folderFilter === folder.id && state.folderPath === node.path;
+      const current = state.folderFilter === folder.id ? state.folderPath : null;
+      const ancestor = current !== null && !exact && (node.path === '' ? current !== '' : current.startsWith(node.path + '/'));
+      if (exact) row.classList.add('is-active');
+      if (ancestor) row.classList.add('is-ancestor');
+      if (isRoot && folder.needsPermission) row.classList.add('needs-access');
+
+      const hasKids = node.children.length > 0;
+      const collapsed = isCollapsed('side', folder.id, node.path);
+      if (hasKids) {
+        const tg = h('button', 'side-folder-toggle' + (collapsed ? '' : ' is-open'));
+        tg.type = 'button';
+        tg.dataset.treeToggle = '1';
+        tg.dataset.treeScope = 'side';
+        tg.dataset.treeFolder = folder.id;
+        tg.dataset.treePath = node.path;
+        tg.title = collapsed ? 'Expand subfolders' : 'Collapse subfolders';
+        tg.setAttribute('aria-label', `${collapsed ? 'Expand' : 'Collapse'} ${label}`);
+        tg.setAttribute('aria-expanded', String(!collapsed));
+        tg.innerHTML = ICONS.chevron;
+        row.append(tg);
+      } else {
+        row.append(h('span', 'side-folder-spacer'));
+      }
+
       const btn = h('button', 'side-folder');
       btn.type = 'button';
       btn.dataset.folderId = folder.id;
-      btn.title = folder.name + (folder.needsPermission ? ' — access needed' : '');
+      btn.dataset.openFolder = folder.id;
+      btn.dataset.openPath = node.path;
+      btn.title = (node.path ? `${folder.name} / ${node.name}` : folder.name) + (isRoot && folder.needsPermission ? ' — access needed' : '');
       btn.append(icon(ICONS.folder));
-      btn.append(h('span', 'side-folder-name', folder.name));
-      btn.append(h('span', 'side-folder-count', String(countInFolder(folder.id))));
-      const rm = h('button', 'side-folder-remove');
-      rm.type = 'button';
-      rm.dataset.removeFolder = folder.id;
-      rm.title = 'Remove folder from library';
-      rm.setAttribute('aria-label', `Remove folder ${folder.name} from library`);
-      rm.innerHTML = ICONS.close;
-      row.append(btn, rm);
+      btn.append(h('span', 'side-folder-name', label));
+      btn.append(h('span', 'side-folder-count', String(node.totalCount)));
+      row.append(btn);
+
+      if (isRoot) {
+        const rm = h('button', 'side-folder-remove');
+        rm.type = 'button';
+        rm.dataset.removeFolder = folder.id;
+        rm.title = 'Remove folder from library';
+        rm.setAttribute('aria-label', `Remove folder ${folder.name} from library`);
+        rm.innerHTML = ICONS.close;
+        row.append(rm);
+      }
       frag.append(row);
+
+      if (hasKids && !collapsed) {
+        for (const child of node.children) appendNode(folder, child, depth + 1);
+      }
     }
+
+    for (const folder of state.folders) {
+      const root = trees ? trees.get(folder.id) : null;
+      if (root) appendNode(folder, root, 0);
+    }
+    const prevScroll = list.scrollTop;
     list.replaceChildren(frag);
+    list.scrollTop = prevScroll;
   }
 
-  function renderHome(root) {
+  function renderHome(root, trees) {
     root.append(viewHead('Home', state.videos.length ? 'Pick up where you left off, or add more to your library.' : 'Your library'));
 
     const status = buildStatus();
@@ -1230,53 +1469,277 @@
       state.videos.length > added.length ? `${state.videos.length} in your library` : '',
       state.videos.length > added.length ? `See all ${state.videos.length}` : 'Open library',
       () => {
-        clearSearch();
-        state.view = 'library';
-        state.folderFilter = 'all';
-        scrollHomeTop();
-        queueRender();
+        showAllVideos();
       }
     ));
     addedSec.append(buildGrid(added));
     root.append(addedSec);
 
     if (state.folders.length) {
+      const totals = folderTotals(trees || new Map());
       const foldersSec = h('section', 'home-section');
-      foldersSec.append(sectionHead('Folders', `${plural(state.folders.length, 'folder')}`));
+      const subText = totals.subfolders > 0
+        ? `${plural(totals.roots, 'folder')} · ${plural(totals.subfolders, 'subfolder')}`
+        : plural(totals.roots, 'folder');
+      foldersSec.append(sectionHead('Folders', subText));
       const grid = h('div', 'folder-grid');
-      for (const folder of state.folders) grid.append(buildFolderCard(folder));
+      for (const folder of state.folders) {
+        const rootNode = trees ? trees.get(folder.id) : null;
+        grid.append(buildFolderCard(folder, rootNode));
+      }
       foldersSec.append(grid);
       root.append(foldersSec);
     }
   }
 
-  function renderLibrary(root) {
+  function buildLibraryTabs(totals) {
+    const bar = h('div', 'library-tabs');
+    bar.setAttribute('role', 'tablist');
+    bar.setAttribute('aria-label', 'Library view');
+    const items = [
+      ['videos', 'Videos', state.videos.length],
+      ['folders', 'Folders', totals.total],
+    ];
+    for (const [id, label, num] of items) {
+      const active = state.libraryTab === id;
+      const btn = h('button', 'library-tab' + (active ? ' is-active' : ''));
+      btn.type = 'button';
+      btn.dataset.libraryTab = id;
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(active));
+      btn.append(h('span', 'library-tab-label', label), h('span', 'library-tab-count', String(num)));
+      bar.append(btn);
+    }
+    return bar;
+  }
+
+  function buildCrumbs(folder, path) {
+    const bar = h('nav', 'folder-crumbs');
+    bar.setAttribute('aria-label', 'Folder path');
+    const parts = normalizeRel(path).split('/').filter(Boolean);
+
+    const up = h('button', 'crumb-up');
+    up.type = 'button';
+    up.dataset.crumbUp = '1';
+    up.dataset.crumbFolder = folder.id;
+    up.dataset.crumbPath = parts.join('/');
+    up.title = parts.length ? 'Up one folder' : 'All videos';
+    up.setAttribute('aria-label', up.title);
+    up.innerHTML = ICONS.back;
+    bar.append(up);
+
+    const trail = h('div', 'crumb-trail');
+    const all = h('button', 'crumb-link');
+    all.type = 'button';
+    all.dataset.crumbAll = '1';
+    all.textContent = 'All videos';
+    trail.append(all);
+
+    const appendSep = () => trail.append(h('span', 'crumb-sep', '/'));
+    if (!parts.length) {
+      appendSep();
+      const current = h('span', 'crumb-current', folder.name);
+      current.setAttribute('aria-current', 'page');
+      trail.append(current);
+    } else {
+      appendSep();
+      const rootBtn = h('button', 'crumb-link');
+      rootBtn.type = 'button';
+      rootBtn.dataset.openFolder = folder.id;
+      rootBtn.dataset.openPath = '';
+      rootBtn.textContent = folder.name;
+      rootBtn.title = folder.name;
+      trail.append(rootBtn);
+      let acc = '';
+      parts.forEach((part, idx) => {
+        acc = acc ? `${acc}/${part}` : part;
+        appendSep();
+        if (idx === parts.length - 1) {
+          const current = h('span', 'crumb-current', part);
+          current.setAttribute('aria-current', 'page');
+          current.title = part;
+          trail.append(current);
+        } else {
+          const btn = h('button', 'crumb-link');
+          btn.type = 'button';
+          btn.dataset.openFolder = folder.id;
+          btn.dataset.openPath = acc;
+          btn.textContent = part;
+          btn.title = part;
+          trail.append(btn);
+        }
+      });
+    }
+    bar.append(trail);
+    return bar;
+  }
+
+  function buildTreeRows(container, folder, node, depth) {
+    const row = h('div', 'folder-tree-row' + (depth ? ' is-nested' : ''));
+    row.style.setProperty('--depth', String(depth));
+    row.setAttribute('role', 'treeitem');
+    const current = state.folderFilter === folder.id && state.folderPath === node.path;
+    if (current) row.classList.add('is-active');
+    if (!depth && folder.needsPermission) row.classList.add('needs-access');
+
+    const hasKids = node.children.length > 0;
+    const collapsed = isCollapsed('tree', folder.id, node.path);
+    if (hasKids) row.setAttribute('aria-expanded', String(!collapsed));
+
+    const nameCell = h('div', 'folder-tree-name');
+    if (hasKids) {
+      const tg = h('button', 'folder-tree-toggle' + (collapsed ? '' : ' is-open'));
+      tg.type = 'button';
+      tg.dataset.treeToggle = '1';
+      tg.dataset.treeScope = 'tree';
+      tg.dataset.treeFolder = folder.id;
+      tg.dataset.treePath = node.path;
+      tg.title = collapsed ? 'Expand subfolders' : 'Collapse subfolders';
+      tg.setAttribute('aria-label', `${collapsed ? 'Expand' : 'Collapse'} ${node.name}`);
+      tg.setAttribute('aria-expanded', String(!collapsed));
+      tg.innerHTML = ICONS.chevron;
+      nameCell.append(tg);
+    } else {
+      nameCell.append(h('span', 'folder-tree-spacer'));
+    }
+
+    const open = h('button', 'folder-tree-label');
+    open.type = 'button';
+    open.dataset.openFolder = folder.id;
+    open.dataset.openPath = node.path;
+    open.title = node.path ? `${folder.name} / ${node.path}` : folder.name;
+    open.append(icon(ICONS.folder), h('span', 'folder-tree-label-text', node.name));
+    nameCell.append(open);
+    row.append(nameCell);
+
+    row.append(h('div', 'folder-tree-count', String(node.totalCount)));
+    row.append(h('div', 'folder-tree-subcount', String(node.folderCount)));
+    const date = formatDate(node.mtime || (!depth ? folder.addedAt : 0));
+    const dateEl = h('div', 'folder-tree-date', date || '—');
+    if (date) dateEl.title = new Date(node.mtime || folder.addedAt).toLocaleString();
+    row.append(dateEl);
+
+    const action = h('div', 'folder-tree-action');
+    if (!depth) {
+      const rm = h('button', 'folder-tree-remove');
+      rm.type = 'button';
+      rm.dataset.removeFolder = folder.id;
+      rm.title = 'Remove folder from library';
+      rm.setAttribute('aria-label', `Remove folder ${folder.name} from library`);
+      rm.innerHTML = ICONS.close;
+      action.append(rm);
+    }
+    row.append(action);
+    container.append(row);
+
+    if (hasKids && !collapsed) {
+      for (const child of node.children) buildTreeRows(container, folder, child, depth + 1);
+    }
+  }
+
+  function renderFoldersTab(root, trees) {
+    if (!state.folders.length) {
+      root.append(emptyState({
+        title: 'No folders yet',
+        text: 'Add a folder and Velo will map every subfolder inside it, so you can browse and play videos level by level.',
+      }));
+      return;
+    }
+    const wrap = h('div', 'folder-tree');
+    wrap.setAttribute('role', 'tree');
+    const head = h('div', 'folder-tree-head');
+    head.append(
+      h('span', null, 'Name'),
+      h('span', null, 'Videos'),
+      h('span', null, 'Subfolders'),
+      h('span', null, 'Modified'),
+      h('span', null, ''),
+    );
+    wrap.append(head);
+    const body = h('div', 'folder-tree-body');
+    for (const folder of state.folders) {
+      const rootNode = trees.get(folder.id);
+      if (rootNode) buildTreeRows(body, folder, rootNode, 0);
+    }
+    wrap.append(body);
+    root.append(wrap);
+  }
+
+  function renderLibrary(root, trees) {
     const validFilter = state.folderFilter !== 'all'
       ? state.folders.find((f) => f.id === state.folderFilter)
       : null;
     const activeFolder = validFilter || null;
     const allCount = state.videos.length;
+    const totals = folderTotals(trees);
 
-    if (allCount === 0) {
+    if (allCount === 0 && !state.folders.length) {
       root.append(viewHead('Video library', 'Nothing here yet'));
       const status = buildStatus();
       if (status) root.append(status);
       root.append(emptyState({
-        title: state.folders.length > 0 ? 'No videos found yet' : 'Your library is empty',
-        text: state.folders.length > 0
-          ? 'We haven’t found any videos in your folders yet. Add more videos or another folder — everything stays on this PC.'
-          : 'Add video files or a whole folder to get started. They’ll show up here with thumbnails, ready to play — and nothing leaves this PC.',
+        title: 'Your library is empty',
+        text: 'Add video files or a whole folder to get started. They’ll show up here with thumbnails, ready to play — and nothing leaves this PC.',
       }));
       return;
     }
 
-    const base = activeFolder ? state.videos.filter((v) => v.folderId === activeFolder.id) : state.videos;
-    const totalDur = base.reduce((sum, v) => sum + (v.duration || 0), 0);
+    const rootNode = activeFolder ? trees.get(activeFolder.id) : null;
+    let activeNode = null;
+    if (activeFolder) {
+      activeNode = findTreeNode(rootNode, state.folderPath) || rootNode || null;
+      if (!activeNode) {
+        state.folderPath = '';
+        activeNode = rootNode || null;
+      } else {
+        state.folderPath = activeNode.path;
+      }
+    } else {
+      state.folderPath = '';
+    }
+
+    if (state.libraryTab === 'folders') {
+      const subParts = [plural(totals.roots, 'folder')];
+      if (totals.subfolders > 0) subParts.push(plural(totals.subfolders, 'subfolder'));
+      root.append(viewHead('Video library', subParts.join(' · ')));
+      root.append(buildLibraryTabs(totals));
+      const status = buildStatus();
+      if (status) root.append(status);
+      renderFoldersTab(root, trees);
+      return;
+    }
+
+    if (allCount === 0) {
+      root.append(viewHead('Video library', 'Nothing here yet'));
+      root.append(buildLibraryTabs(totals));
+      const status = buildStatus();
+      if (status) root.append(status);
+      root.append(emptyState({
+        title: state.scanning.size ? 'Looking through your folders…' : 'No videos found yet',
+        text: 'We haven’t found any videos in your folders yet. Add more videos or another folder — everything stays on this PC.',
+      }));
+      return;
+    }
+
+    const baseVideos = activeNode ? activeNode.videos : state.videos;
+    const allInFolder = activeNode ? activeNode.totalCount : allCount;
+    const allDurationSource = activeNode ? collectTreeVideos(activeNode) : state.videos;
+    const totalDur = allDurationSource.reduce((sum, v) => sum + (v.duration || 0), 0);
     const subParts = [];
-    if (activeFolder) subParts.push(`In “${activeFolder.name}”`);
-    subParts.push(plural(base.length, 'video'));
+    if (activeFolder && activeNode) {
+      const label = activeNode.path ? `${activeFolder.name} / ${activeNode.path.split('/').join(' / ')}` : activeFolder.name;
+      subParts.push(`In “${label}”`);
+      subParts.push(plural(allInFolder, 'video'));
+    } else {
+      subParts.push(plural(allCount, 'video'));
+    }
     if (totalDur > 30) subParts.push(fmtTotal(totalDur));
     root.append(viewHead('Video library', subParts.join(' · ')));
+    root.append(buildLibraryTabs(totals));
+
+    if (activeFolder && activeNode) {
+      root.append(buildCrumbs(activeFolder, activeNode.path));
+    }
 
     if (state.folders.length > 0) {
       const tools = h('div', 'library-tools');
@@ -1301,8 +1764,32 @@
     const status = buildStatus();
     if (status) root.append(status);
 
-    const list = sortedVideos(base);
-    if (list.length === 0) {
+    if (activeFolder && activeNode) {
+      const children = activeNode.children || [];
+      if (children.length) {
+        const sec = h('section', 'home-section folder-children');
+        sec.append(sectionHead('Folders', `${plural(children.length, 'subfolder')} here`));
+        const grid = h('div', 'folder-grid');
+        for (const child of children) grid.append(buildFolderCard(activeFolder, child));
+        sec.append(grid);
+        root.append(sec);
+      }
+      const list = sortedVideos(baseVideos);
+      if (list.length) {
+        if (children.length) {
+          const sec = h('section', 'home-section');
+          sec.append(sectionHead('Videos', `${plural(list.length, 'video')} directly in this folder`));
+          sec.append(buildGrid(list));
+          root.append(sec);
+        } else {
+          root.append(buildGrid(list));
+        }
+        return;
+      }
+      if (children.length) {
+        root.append(h('div', 'folder-hint', 'No videos directly in this folder. Open a subfolder above, or choose All videos to see everything.'));
+        return;
+      }
       root.append(emptyState({
         title: 'No videos in this folder yet',
         text: 'This folder doesn’t have any videos we can show right now. Add another folder, or head back to all videos.',
@@ -1312,11 +1799,19 @@
       }));
       return;
     }
+
+    const list = sortedVideos(baseVideos);
     root.append(buildGrid(list));
   }
 
+  function collectTreeVideos(node) {
+    const out = [...node.videos];
+    for (const child of node.children) out.push(...collectTreeVideos(child));
+    return out;
+  }
+
   function matchQuery(video, query) {
-    const hay = `${video.name} ${video.folderName || ''}`.toLowerCase();
+    const hay = `${video.name} ${video.folderName || ''} ${video.relPath || ''}`.toLowerCase();
     return hay.includes(query);
   }
 
@@ -1324,8 +1819,14 @@
     if (!state.ready) return;
     if (state.folderFilter !== 'all' && !state.folders.some((f) => f.id === state.folderFilter)) {
       state.folderFilter = 'all';
+      state.folderPath = '';
     }
-    renderSidebar();
+    const trees = buildAllTrees();
+    if (state.folderFilter !== 'all' && state.folderPath) {
+      const rootNode = trees.get(state.folderFilter);
+      if (!rootNode || !findTreeNode(rootNode, state.folderPath)) state.folderPath = '';
+    }
+    renderSidebar(trees);
     const root = $('#homeBody');
     if (!root) return;
     const frag = document.createDocumentFragment();
@@ -1348,9 +1849,9 @@
         }));
       }
     } else if (state.view === 'library') {
-      renderLibrary(frag);
+      renderLibrary(frag, trees);
     } else {
-      renderHome(frag);
+      renderHome(frag, trees);
     }
     root.replaceChildren(frag);
   }
@@ -1394,19 +1895,55 @@
     home.addEventListener('click', (e) => {
       const target = e.target.closest('button');
       if (!target) return;
-      if (target.dataset.view) {
+      if (target.dataset.treeToggle) {
+        toggleCollapsed(target.dataset.treeScope || 'tree', target.dataset.treeFolder, target.dataset.treePath || '');
+        return;
+      }
+      if (target.dataset.removeFolder) {
+        const folder = state.folders.find((f) => f.id === target.dataset.removeFolder);
+        if (folder) removeFolder(folder);
+        return;
+      }
+      if (target.dataset.crumbAll) { showAllVideos(); return; }
+      if (target.dataset.crumbUp) {
+        const folderId = target.dataset.crumbFolder || '';
+        const path = normalizeRel(target.dataset.crumbPath || '');
+        if (!folderId || !path) { showAllVideos(); return; }
+        openFolder(folderId, path.split('/').slice(0, -1).join('/'));
+        return;
+      }
+      if (target.dataset.openFolder) {
+        openFolder(target.dataset.openFolder, target.dataset.openPath || '');
+        return;
+      }
+      if (target.dataset.libraryTab) {
         clearSearch();
-        state.view = target.dataset.view === 'library' ? 'library' : 'home';
-        if (state.view === 'library') state.folderFilter = 'all';
+        state.libraryTab = target.dataset.libraryTab === 'folders' ? 'folders' : 'videos';
         scrollHomeTop();
         queueRender();
         return;
       }
-      if (target.dataset.action === 'add-videos') { pickFiles({ playFirst: false }); return; }
+      if (target.dataset.view) {
+        clearSearch();
+        state.view = target.dataset.view === 'library' ? 'library' : 'home';
+        if (state.view === 'library') {
+          state.libraryTab = 'videos';
+          state.folderFilter = 'all';
+          state.folderPath = '';
+        }
+        scrollHomeTop();
+        queueRender();
+        return;
+      }
+      if (target.dataset.action === 'add-videos') { pickFiles({ playFirst: true }); return; }
       if (target.dataset.action === 'add-folder') { pickFolder(); return; }
-      if (target.dataset.action === 'show-all') { clearSearch(); state.folderFilter = 'all'; queueRender(); return; }
-      if (target.dataset.filter) { state.folderFilter = target.dataset.filter; queueRender(); return; }
-      if (target.dataset.folderOpen) { openFolder(target.dataset.folderOpen); return; }
+      if (target.dataset.action === 'show-all') { showAllVideos(); return; }
+      if (target.dataset.filter) {
+        state.folderFilter = target.dataset.filter;
+        state.folderPath = '';
+        queueRender();
+        return;
+      }
     });
 
     home.addEventListener('change', (e) => {
@@ -1416,21 +1953,6 @@
         queueRender();
       }
     });
-
-    const folders = $('#sideFolders');
-    if (folders) {
-      folders.addEventListener('click', (e) => {
-        const rm = e.target.closest('.side-folder-remove');
-        if (rm) {
-          e.stopPropagation();
-          const folder = state.folders.find((f) => f.id === rm.dataset.removeFolder);
-          if (folder) removeFolder(folder);
-          return;
-        }
-        const btn = e.target.closest('.side-folder');
-        if (btn && btn.dataset.folderId) openFolder(btn.dataset.folderId);
-      });
-    }
 
     const search = $('#librarySearch');
     const clear = $('#searchClear');
@@ -1524,8 +2046,12 @@
       state.folders = folders
         .filter((f) => f && f.id && f.handle)
         .sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
+      for (const f of state.folders) {
+        f.dirs = Array.isArray(f.dirs) ? f.dirs.map(normalizeRel).filter(Boolean) : [];
+      }
       state.videos = videos.filter((v) => v && v.id && v.name).map((v) => {
         if (v.info === undefined) v.info = !!(v.duration || v.thumb);
+        v.mtime = v.mtime || 0;
         v._pending = !v.info;
         return v;
       });
@@ -1536,6 +2062,8 @@
     render();
     const pending = state.videos.filter((v) => !v.info && v.handle);
     if (pending.length) queueMetadata(pending, '');
+    const noDates = state.videos.filter((v) => !v.mtime && v.handle);
+    if (noDates.length) queueMtimes(noDates);
     refreshFolders();
   }
 

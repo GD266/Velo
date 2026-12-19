@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#05060a">
   <title>Velo — Player</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3CradialGradient id='g' cx='35%25' cy='28%25' r='75%25'%3E%3Cstop offset='0' stop-color='%23fff'/%3E%3Cstop offset='.3' stop-color='%23dff0ff'/%3E%3Cstop offset='.62' stop-color='%2390b4e8'/%3E%3Cstop offset='1' stop-color='%2335549a'/%3E%3C/radialGradient%3E%3C/defs%3E%3Ccircle cx='16' cy='16' r='14' fill='url(%23g)'/%3E%3Ccircle cx='16' cy='16' r='13.2' fill='none' stroke='rgba(255,255,255,.65)' stroke-width='1.2'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/png" href="icon.png">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="home.css">
 </head>
@@ -14,7 +14,7 @@
   <div class="home" id="home">
     <aside class="home-side">
       <div class="home-brand">
-        <span class="home-mark" aria-hidden="true"></span>
+        <img class="home-mark" src="logo.png" alt="" draggable="false">
         <span class="home-brand-name">Velo</span>
       </div>
 
@@ -70,7 +70,7 @@
         </label>
 
         <div class="home-actions">
-          <button class="home-btn primary" type="button" data-action="add-videos" title="Add videos to your library">
+          <button class="home-btn primary" type="button" data-action="add-videos" title="Choose videos to play">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
             </svg>
@@ -83,14 +83,6 @@
               <path d="M12 11.3v5.2M9.4 13.9h5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
             </svg>
             <span>Add folder</span>
-          </button>
-          <button class="chip glass-chip icon-only" id="homePillBtn" type="button"
-                  title="Collapse to the desktop pill (Ctrl+M)" aria-label="Collapse to pill" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="2.8" y="8.1" width="18.4" height="7.8" rx="3.9" fill="none" stroke="currentColor" stroke-width="1.8"/>
-              <circle cx="7.1" cy="12" r="1.55" fill="currentColor"/>
-              <path d="M11 12h6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-            </svg>
           </button>
         </div>
       </header>
@@ -132,30 +124,13 @@
             </svg>
           </button>
           <div class="brand glass-chip">
-            <span class="brand-mark" aria-hidden="true"></span>
+            <img class="brand-mark" src="logo.png" alt="" draggable="false">
             <span class="brand-name">Velo</span>
             <span class="brand-sub" id="mediaName" hidden></span>
           </div>
         </div>
 
         <div class="top-actions">
-          <button class="chip glass-chip" id="pillBtn" type="button" title="Collapse to the desktop pill (Ctrl+M)" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="2.8" y="8.1" width="18.4" height="7.8" rx="3.9" fill="none" stroke="currentColor" stroke-width="1.8"/>
-              <circle cx="7.1" cy="12" r="1.55" fill="currentColor"/>
-              <path d="M11 12h6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-            </svg>
-            <span class="chip-label">Pill</span>
-          </button>
-
-          <button class="chip glass-chip" id="openBtn" type="button" title="Open video (O)">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3.8 7.4A2.4 2.4 0 0 1 6.2 5h3.3l1.8 2h6.5a2.4 2.4 0 0 1 2.4 2.4v7.2a2.4 2.4 0 0 1-2.4 2.4H6.2a2.4 2.4 0 0 1-2.4-2.4V7.4z"
-                    fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-            </svg>
-            <span class="chip-label">Open video</span>
-          </button>
-
           <button class="chip glass-chip icon-only" id="fsBtn" type="button" title="Fullscreen (F)" aria-label="Fullscreen">
             <svg class="fs-enter" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M9 4.5H5.5a1 1 0 0 0-1 1V9M15 4.5h3.5a1 1 0 0 1 1 1V9M19.5 15v3.5a1 1 0 0 1-1 1H15M4.5 15v3.5a1 1 0 0 0 1 1H9"

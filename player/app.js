@@ -20,13 +20,10 @@
   const seekKnob = $('#seekKnob');
   const curEl = $('#cur');
   const durEl = $('#dur');
-  const openBtn = $('#openBtn');
   const fsBtn = $('#fsBtn');
   const toastEl = $('#toast');
   const mediaName = $('#mediaName');
-  const pillBtn = $('#pillBtn');
   const homeBtn = $('#homeBtn');
-  const homePillBtn = $('#homePillBtn');
   const library = window.VeloLibrary || null;
 
   // ---- host bridge --------------------------------------------------------
@@ -105,6 +102,26 @@
 
   // ---- the host (compact pill <-> big player) ------------------------------
 
+  let thumbSrc = '';
+  let thumbData = '';
+
+  function captureThumbnail() {
+    if (!video.videoWidth || !video.videoHeight) return '';
+    const c = document.createElement('canvas');
+    const s = Math.min(480, video.videoWidth);
+    c.width = s;
+    c.height = Math.max(1, Math.round(s * video.videoHeight / video.videoWidth));
+    const ctx = c.getContext('2d');
+    ctx.drawImage(video, 0, 0, s, c.height);
+    return c.toDataURL('image/jpeg', 0.5);
+  }
+
+  function refreshThumbnail() {
+    if (!video.currentSrc || video.currentSrc === thumbSrc) return;
+    thumbSrc = video.currentSrc;
+    thumbData = captureThumbnail() || '';
+  }
+
   function sendState() {
     if (!host) return;
     const active = inPlayerView() && !!(video.currentSrc || video.getAttribute('src'));
@@ -118,6 +135,7 @@
       muted: !!video.muted,
       hasMedia: active,
       ready: true,
+      thumbnail: thumbData,
     });
   }
 
@@ -277,7 +295,9 @@
 
   video.addEventListener('loadeddata', () => {
     markReady();
+    refreshThumbnail();
     updateTimeline(true);
+    sendState();
   });
 
   video.addEventListener('canplay', () => {
@@ -297,6 +317,7 @@
 
   video.addEventListener('playing', () => {
     markReady();
+    refreshThumbnail();
     syncPlaying();
     bumpActivity();
     sendState();
@@ -368,7 +389,7 @@
     video.load();
     syncPlaying();
     updateTimeline(true);
-    showToast(`Opening ${rawName}`, 1300);
+    showToast(`Opening ${title}`, 1300);
     sendState();
     bumpActivity();
   }
@@ -414,10 +435,6 @@
     sendState();
     if (library && library.onShowHome) library.onShowHome();
   }
-
-  openBtn.addEventListener('click', () => {
-    if (library) library.pickFiles({ playFirst: true });
-  });
 
   if (homeBtn) homeBtn.addEventListener('click', backToHome);
 
@@ -1026,14 +1043,6 @@
   function initHost() {
     if (!host) return;
     body.classList.add('host');
-    if (pillBtn) {
-      pillBtn.hidden = false;
-      pillBtn.addEventListener('click', collapseToPill);
-    }
-    if (homePillBtn) {
-      homePillBtn.hidden = false;
-      homePillBtn.addEventListener('click', collapseToPill);
-    }
     host.listen((msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'cmd') {

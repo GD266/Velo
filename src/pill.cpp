@@ -101,6 +101,38 @@ Song song;
 int cmds = 0;
 double cmdSeek = 0;
 
+// ---- data URL (base64) decode -------------------------------------------
+
+inline int b64Val(wchar_t c) {
+    if (c >= L'A' && c <= L'Z') return int(c - L'A');
+    if (c >= L'a' && c <= L'z') return int(c - L'a') + 26;
+    if (c >= L'0' && c <= L'9') return int(c - L'0') + 52;
+    if (c == L'+') return 62;
+    if (c == L'/') return 63;
+    return -1;
+}
+
+bool decodeDataUrl(const std::wstring& dataUrl, std::vector<uint8_t>& out) {
+    out.clear();
+    const wchar_t* p = wcsstr(dataUrl.c_str(), L"base64,");
+    if (!p) return false;
+    p += 7;
+    std::vector<uint8_t> buf;
+    int val = 0, bits = 0;
+    for (; *p; p++) {
+        int d = b64Val(*p);
+        if (d < 0) continue;
+        val = (val << 6) | d;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            buf.push_back(uint8_t((val >> bits) & 0xFF));
+        }
+    }
+    out = std::move(buf);
+    return !out.empty();
+}
+
 LONGLONG ticks() {
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
@@ -162,7 +194,20 @@ Song displaySong(int knownArtNo, bool& fromPlayer, PlaybackSnapshot* psOut = nul
     double p = ps.pos + (ps.playing ? std::max(0.0, playerMonoNow() - ps.at) : 0.0);
     s.pos = ps.dur > 0 ? std::clamp(p, 0.0, ps.dur) : std::max(0.0, p);
     s.at = ticks();
-    s.artNo = -2; // no cover: clears any album-art dye
+    static std::wstring lastPlayerThumb;
+    static int playerThumbSeq = 0;
+    if (!ps.thumbnail.empty()) {
+        if (ps.thumbnail != lastPlayerThumb) {
+            lastPlayerThumb = ps.thumbnail;
+            playerThumbSeq++;
+            decodeDataUrl(ps.thumbnail, s.art);
+        }
+        s.artNo = playerThumbSeq;
+    } else {
+        lastPlayerThumb.clear();
+        playerThumbSeq = 0;
+        s.artNo = -2; // no cover: clears any album-art dye
+    }
     return s;
 }
 
@@ -955,7 +1000,7 @@ void draw() {
         if (g.dup && MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST) != g.mon) { g.dup.Reset(); g.retry = 0; }
         bool fromPlayer = false;
         Song s = displaySong(artNo, fromPlayer);
-        bool artChange = fromPlayer ? artNo != -2 : s.artNo != artNo;
+        bool artChange = s.artNo != artNo;
         bool anim = s.playing || over || play > .01f || in > .01f || seeking || drag || wave < 1 || melt < 1 || pop < .999f || open < .999f || !wanted;
         UINT wait = drag ? 0 : anim ? 5 : 60;
         if (!g.dup && !openDup(g)) Sleep(wait);
@@ -976,7 +1021,7 @@ void draw() {
         lastStyle = st;
         dt = std::min(dt, .1f);
         if (artChange) {
-            artNo = fromPlayer ? -2 : s.artNo;
+            artNo = s.artNo;
             Tint next;
             melt = g.artV ? 0.f : 1.f;
             if (loadArt(g, s.art, next) && memcmp(&next, &is, sizeof next)) { was = is; is = next; wave = 0; }
@@ -1182,8 +1227,12 @@ void openPlayer() {
         hidePill();
     }
 }
+void save();
+
 void onPlayerCollapseRequest() {
     playerCollapse();
+    // Remember where the pill is so it reopens exactly there next time.
+    save();
     showPill();
     bringForward(wnd);
 }
@@ -1510,14 +1559,14 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR cmd, int) {
     RegisterClassExW(&c);
     auto ini = iniPath();
     baseS = GetDpiForSystem() / 96.f;
-    zoom = std::clamp(int(GetPrivateProfileIntW(L"pill", L"scale", 100, ini.c_str())), 65, 250) / 100.f;
+    zoom = std::clamp(int(GetPrivateProfileIntW(L"pill", L"scale", 72, ini.c_str())), 65, 250) / 100.f;
     style = std::clamp(int(GetPrivateProfileIntW(L"pill", L"style", 0, ini.c_str())), 0, int(StyleCount) - 1);
     float S0 = pixScale();
     int w = int(W * S0 + .5f), h = int(H * S0 + .5f), mid = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
-    int x = int(GetPrivateProfileIntW(L"pill", L"x", mid, ini.c_str())), y = int(GetPrivateProfileIntW(L"pill", L"y", 40, ini.c_str()));
+    int x = int(GetPrivateProfileIntW(L"pill", L"x", 20, ini.c_str())), y = int(GetPrivateProfileIntW(L"pill", L"y", GetSystemMetrics(SM_CYSCREEN) - h - 20, ini.c_str()));
     bool top = GetPrivateProfileIntW(L"pill", L"top", 1, ini.c_str());
     RECT want{x + 60, y + 30, x + w - 60, y + h - 30};
-    if (!MonitorFromRect(&want, MONITOR_DEFAULTTONULL)) { x = mid; y = 40; }
+    if (!MonitorFromRect(&want, MONITOR_DEFAULTTONULL)) { x = 20; y = GetSystemMetrics(SM_CYSCREEN) - h - 20; }
     wnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (top ? WS_EX_TOPMOST : 0), L"Velo", L"Velo", WS_POPUP, x, y, w, h, nullptr, nullptr, hi, nullptr);
     if (!wnd) return 1;
     if (!SetWindowDisplayAffinity(wnd, WDA_EXCLUDEFROMCAPTURE)) {

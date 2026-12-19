@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/icon.png" width="96" alt=""></p>
+<p align="center"><img src="docs/logo.png" width="180" alt="Velo"></p>
 <h1 align="center">Velo</h1>
 <p align="center">Крошечный плеер для Windows из стекла, которое по-настоящему преломляет всё, что за ним.</p>
 <p align="center"><a href="README.md">English</a> · <b>Русский</b></p>

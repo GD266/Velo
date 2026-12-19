@@ -15,6 +15,7 @@ struct PlaybackSnapshot {
     double dur = 0.0;
     double at = 0.0;         // playerMonoNow() when pos was sampled
     bool fullscreen = false;
+    std::wstring thumbnail;  // data URL of the current video frame, if any
 };
 
 // pill.cpp -> player.cpp (all on the UI thread unless noted)

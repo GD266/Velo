@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/icon.png" width="96" alt=""></p>
+<p align="center"><img src="docs/logo.png" width="180" alt="Velo"></p>
 <h1 align="center">Velo</h1>
 <p align="center"><b>English</b> · <a href="README.ru.md">Русский</a></p>
 

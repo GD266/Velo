@@ -9,6 +9,8 @@ player/
   home.css          Home and Video library layout
   library.js        library storage, folder scanning, thumbnails, Home UI
   app.js            playback, keyboard, drag & drop, host bridge, WebGL glass
+  logo.png          Velo logo mark used in the Home sidebar and player
+  icon.png          favicon
   serve.py          tiny localhost server (Range support + opens the browser)
   start.bat         double-click launcher for Windows
 ```
