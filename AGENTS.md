@@ -63,3 +63,7 @@ Inside the app the page loads as `https://velo.local/index.html` (virtual host m
 - `player.cpp` loads `WebView2Loader.dll` from the exe directory first, then the system path — keep the loader beside `Velo.exe`.
 - `findPlayerDir()` looks for `player\index.html` next to the exe, one level up, or the cwd — keep `player/` beside the exe when running from `build/`.
 - Verification = build then run. There is no test suite to run; `--demo` and `--trace` are the built-in exercise/demo modes.
+
+## Auto-sync
+
+Added folders are re-scanned every 60 seconds in the background (`refreshFolders` with `refresh: true`), so new videos dropped into an already-added folder appear in the library automatically — no re-add needed. Background scans are silent (no toasts).

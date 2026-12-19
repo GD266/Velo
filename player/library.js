@@ -2065,6 +2065,12 @@
     const noDates = state.videos.filter((v) => !v.mtime && v.handle);
     if (noDates.length) queueMtimes(noDates);
     refreshFolders();
+
+    // Auto-sync: re-scan every added folder every 60 seconds so new videos
+    // dropped into an already-added folder show up without re-adding it.
+    setInterval(() => {
+      refreshFolders();
+    }, 60000);
   }
 
   window.VeloLibrary = {
