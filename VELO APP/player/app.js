@@ -1,0 +1,1084 @@
+/* Velo — Player
+   A full-screen video player with the pill's glass at the bottom:
+   one long glass pill (time · seek line · duration) and a round glass
+   play button beside it. The glass is a WebGL shader that refracts the
+   video frame behind the controls, like src/glass.hlsl in the desktop app. */
+(() => {
+  'use strict';
+
+  const $ = (sel) => document.querySelector(sel);
+  const body = document.body;
+  const video = $('#video');
+  const stage = $('#stage');
+  const canvas = $('#glass');
+  const pill = $('#pill');
+  const dock = $('#dock');
+  const playBtn = $('#playBtn');
+  const seek = $('#seek');
+  const seekInput = $('#seekInput');
+  const seekFill = $('#seekFill');
+  const seekKnob = $('#seekKnob');
+  const curEl = $('#cur');
+  const durEl = $('#dur');
+  const fsBtn = $('#fsBtn');
+  const toastEl = $('#toast');
+  const mediaName = $('#mediaName');
+  const homeBtn = $('#homeBtn');
+  const library = window.VeloLibrary || null;
+
+  // ---- host bridge --------------------------------------------------------
+  // When the page runs inside Velo's desktop big-player window (WebView2),
+  // the pill and the player act as two sizes of one thing: state flows to the
+  // compact pill, its buttons drive this video, and "Pill" collapses back.
+
+  const host = (() => {
+    const wv = window.chrome && window.chrome.webview;
+    if (!wv || typeof wv.postMessage !== 'function' || typeof wv.addEventListener !== 'function') return null;
+    return {
+      post(message) {
+        try { wv.postMessage(message); } catch (err) { /* host went away */ }
+      },
+      listen(fn) {
+        wv.addEventListener('message', (event) => fn(event && event.data));
+      },
+    };
+  })();
+
+  // ---- state --------------------------------------------------------------
+
+  let hostFullscreen = false;
+
+  const BASE_LX = -0.47, BASE_LY = -0.88;
+  let glass = null;
+  let objectUrl = null;
+  let isSeeking = false;
+  let autoplayNext = false;
+  let idleTimer = 0;
+  let hoveringDock = false;
+  let dragDepth = 0;
+  let pulseStart = 0;
+  let toastTimer = 0;
+  let lightTargetX = BASE_LX;
+  let lightTargetY = BASE_LY;
+
+  // ---- helpers ------------------------------------------------------------
+
+  function fmtTime(value) {
+    if (!Number.isFinite(value) || value < 0) value = 0;
+    const total = Math.floor(value + 1e-6);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const ss = String(s).padStart(2, '0');
+    return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+  }
+
+  function durationOf() {
+    const d = video.duration;
+    return Number.isFinite(d) && d > 0 ? d : 0;
+  }
+
+  function isPlaying() {
+    return !video.paused && !video.ended;
+  }
+
+  function setText(el, text) {
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  function inPlayerView() {
+    return body.classList.contains('view-player');
+  }
+
+  function showToast(text, ms = 1300) {
+    toastEl.textContent = text;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastEl.classList.remove('show');
+      toastTimer = 0;
+    }, ms);
+  }
+
+  // ---- the host (compact pill <-> big player) ------------------------------
+
+  let thumbSrc = '';
+  let thumbData = '';
+
+  function captureThumbnail() {
+    if (!video.videoWidth || !video.videoHeight) return '';
+    const c = document.createElement('canvas');
+    const s = Math.min(480, video.videoWidth);
+    c.width = s;
+    c.height = Math.max(1, Math.round(s * video.videoHeight / video.videoWidth));
+    const ctx = c.getContext('2d');
+    ctx.drawImage(video, 0, 0, s, c.height);
+    return c.toDataURL('image/jpeg', 0.5);
+  }
+
+  function refreshThumbnail() {
+    if (!video.currentSrc || video.currentSrc === thumbSrc) return;
+    thumbSrc = video.currentSrc;
+    thumbData = captureThumbnail() || '';
+  }
+
+  function sendState() {
+    if (!host) return;
+    const active = inPlayerView() && !!(video.currentSrc || video.getAttribute('src'));
+    const title = active ? ((mediaName.textContent || 'Video').trim() || 'Video') : 'Velo';
+    host.post({
+      type: 'state',
+      title,
+      playing: active && isPlaying(),
+      pos: active && Number.isFinite(video.currentTime) ? video.currentTime : 0,
+      dur: active ? durationOf() : 0,
+      muted: !!video.muted,
+      hasMedia: active,
+      ready: true,
+      thumbnail: thumbData,
+    });
+  }
+
+  function collapseToPill() {
+    if (!host) return;
+    host.post({ type: 'collapse' });
+  }
+
+  function seekToTime(value) {
+    const d = durationOf();
+    const t = Math.min(Math.max(Number(value) || 0, 0), Math.max(d - 0.01, 0));
+    try { video.currentTime = t; } catch (err) { /* ignore */ }
+    updateTimeline(true);
+    sendState();
+    bumpActivity();
+  }
+
+  function applyFullscreenUi(on) {
+    fsBtn.classList.toggle('is-fs', on);
+    fsBtn.setAttribute('aria-label', on ? 'Exit fullscreen' : 'Fullscreen');
+    fsBtn.title = on ? 'Exit fullscreen (F)' : 'Fullscreen (F)';
+  }
+
+  // ---- timeline -----------------------------------------------------------
+
+  function paintRange(ratio, time) {
+    ratio = Math.min(1, Math.max(0, ratio));
+    seekFill.style.transform = `scaleX(${ratio.toFixed(5)})`;
+    seekKnob.style.left = `${(ratio * 100).toFixed(3)}%`;
+    if (time !== undefined) setText(curEl, fmtTime(time));
+  }
+
+  function updateTimeline(force = false) {
+    if (isSeeking && !force) return;
+    const d = durationOf();
+    const t = Math.min(Math.max(video.currentTime || 0, 0), d || 0);
+    const ratio = d > 0 ? t / d : 0;
+    paintRange(ratio, t);
+    setText(durEl, fmtTime(d));
+    if (!isSeeking) seekInput.value = String(Math.round(ratio * 1000));
+    seekInput.setAttribute('aria-valuetext', `${fmtTime(t)} of ${fmtTime(d)}`);
+  }
+
+  function previewSeek() {
+    const d = durationOf();
+    if (!d) return;
+    const ratio = Number(seekInput.value) / 1000;
+    const t = ratio * d;
+    paintRange(ratio, t);
+    seekInput.setAttribute('aria-valuetext', `${fmtTime(t)} of ${fmtTime(d)}`);
+    try {
+      video.currentTime = Math.min(Math.max(t, 0), Math.max(d - 0.01, 0));
+    } catch (err) { /* not ready yet */ }
+    bumpActivity();
+  }
+
+  function finishSeek() {
+    if (!isSeeking) return;
+    isSeeking = false;
+    body.classList.remove('seeking');
+    previewSeek();
+    updateTimeline(true);
+    sendState();
+    bumpActivity();
+  }
+
+  seekInput.addEventListener('pointerdown', () => {
+    isSeeking = true;
+    body.classList.add('seeking');
+    bumpActivity();
+  });
+  seekInput.addEventListener('input', previewSeek);
+  seekInput.addEventListener('change', finishSeek);
+  seekInput.addEventListener('blur', finishSeek);
+  window.addEventListener('pointerup', () => { if (isSeeking) finishSeek(); });
+  window.addEventListener('pointercancel', () => { if (isSeeking) finishSeek(); });
+
+  // ---- transport ----------------------------------------------------------
+
+  function syncPlaying() {
+    const playing = isPlaying();
+    body.classList.toggle('playing', playing);
+    playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    playBtn.title = playing ? 'Pause (Space)' : 'Play (Space)';
+  }
+
+  function togglePlay() {
+    pulseStart = performance.now();
+    if (video.paused || video.ended) {
+      const p = video.play();
+      if (p && p.catch) {
+        p.catch((err) => {
+          if (err && err.name !== 'AbortError') {
+            showToast('Playback was blocked');
+            syncPlaying();
+          }
+          sendState();
+        });
+      }
+    } else {
+      video.pause();
+    }
+    bumpActivity();
+  }
+
+  playBtn.addEventListener('click', togglePlay);
+
+  stage.addEventListener('click', (e) => {
+    if (e.target.closest('button, input, #dock, .topbar')) return;
+    togglePlay();
+  });
+
+  stage.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button, input, #dock, .topbar')) return;
+    toggleFullscreen();
+  });
+
+  function nudge(delta) {
+    const d = durationOf();
+    if (!d) return;
+    const t = Math.min(Math.max((video.currentTime || 0) + delta, 0), Math.max(d - 0.05, 0));
+    try { video.currentTime = t; } catch (err) { /* ignore */ }
+    if (!isSeeking) updateTimeline(true);
+    bumpActivity();
+  }
+
+  function setVolume(value) {
+    const v = Math.min(1, Math.max(0, Math.round(value * 100) / 100));
+    video.volume = v;
+    if (v > 0 && video.muted) video.muted = false;
+    showToast(video.muted ? 'Muted' : `Volume ${Math.round(v * 100)}%`);
+    bumpActivity();
+  }
+
+  function toggleMute() {
+    video.muted = !video.muted;
+    showToast(video.muted ? 'Muted' : 'Sound on');
+    bumpActivity();
+  }
+
+  // ---- video events -------------------------------------------------------
+
+  video.addEventListener('loadedmetadata', () => {
+    updateTimeline(true);
+    sendState();
+  });
+
+  video.addEventListener('durationchange', () => {
+    updateTimeline(true);
+    sendState();
+  });
+
+  function markReady() {
+    body.classList.remove('loading');
+    body.classList.add('ready');
+  }
+
+  video.addEventListener('loadeddata', () => {
+    markReady();
+    refreshThumbnail();
+    updateTimeline(true);
+    sendState();
+  });
+
+  video.addEventListener('canplay', () => {
+    markReady();
+    if (!autoplayNext) return;
+    autoplayNext = false;
+    pulseStart = performance.now();
+    const p = video.play();
+    if (p && p.catch) p.catch(() => syncPlaying());
+  });
+
+  video.addEventListener('play', () => {
+    syncPlaying();
+    bumpActivity();
+    sendState();
+  });
+
+  video.addEventListener('playing', () => {
+    markReady();
+    refreshThumbnail();
+    syncPlaying();
+    bumpActivity();
+    sendState();
+  });
+
+  video.addEventListener('pause', () => {
+    syncPlaying();
+    clearIdle();
+    bumpActivity();
+    sendState();
+  });
+
+  video.addEventListener('ended', () => {
+    syncPlaying();
+    updateTimeline(true);
+    clearIdle();
+    sendState();
+  });
+
+  video.addEventListener('timeupdate', () => {
+    if (!isSeeking) updateTimeline();
+    sendState();
+  });
+
+  video.addEventListener('seeked', () => {
+    if (!isSeeking) updateTimeline(true);
+    sendState();
+  });
+
+  video.addEventListener('volumechange', sendState);
+
+  video.addEventListener('error', () => {
+    if (!video.getAttribute('src')) return;
+    autoplayNext = false;
+    markReady();
+    syncPlaying();
+    showToast("Couldn't play that video", 3000);
+    sendState();
+  });
+
+  // ---- open local video ---------------------------------------------------
+
+  function isVideoFile(file) {
+    if (!file) return false;
+    if (file.type && file.type.toLowerCase().startsWith('video/')) return true;
+    return /\.(mp4|m4v|webm|mov|ogv|ogg|mkv|avi|wmv|flv|3gp|m2ts)$/i.test(file.name || '');
+  }
+
+  function enterPlayerView() {
+    body.classList.remove('view-home');
+    body.classList.add('view-player');
+  }
+
+  function playFile(file, displayName = '', autoplay = true) {
+    if (!isVideoFile(file)) {
+      showToast('That file is not a video');
+      return;
+    }
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = URL.createObjectURL(file);
+    const rawName = displayName || file.name || 'Video';
+    const title = rawName.replace(/\.[^.]+$/, '') || rawName;
+    setText(mediaName, title);
+    mediaName.hidden = !title;
+    autoplayNext = autoplay;
+    body.classList.add('loading');
+    body.classList.remove('ready', 'idle', 'playing');
+    video.src = objectUrl;
+    video.load();
+    syncPlaying();
+    updateTimeline(true);
+    showToast(`Opening ${title}`, 1300);
+    sendState();
+    bumpActivity();
+  }
+
+  function openLibraryItem(item, file) {
+    enterPlayerView();
+    clearIdle();
+    playFile(file, item && item.name ? item.name : file.name, true);
+  }
+
+  function closeVideo() {
+    if (!video.paused) video.pause();
+    video.removeAttribute('src');
+    try { video.load(); } catch (err) { /* ignore */ }
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    }
+    autoplayNext = false;
+    isSeeking = false;
+    body.classList.remove('loading', 'ready', 'playing', 'idle', 'seeking', 'dragging');
+    clearIdle();
+    setText(mediaName, '');
+    mediaName.hidden = true;
+    setText(curEl, '0:00');
+    setText(durEl, '0:00');
+    paintRange(0, 0);
+    seekInput.value = '0';
+    seekInput.setAttribute('aria-valuetext', '0:00 of 0:00');
+    syncPlaying();
+  }
+
+  function backToHome() {
+    if (!inPlayerView()) return;
+    if (hostFullscreen) {
+      host.post({ type: 'fullscreen', on: false });
+      hostFullscreen = false;
+      applyFullscreenUi(false);
+    }
+    closeVideo();
+    body.classList.remove('view-player');
+    body.classList.add('view-home');
+    sendState();
+    if (library && library.onShowHome) library.onShowHome();
+  }
+
+  if (homeBtn) homeBtn.addEventListener('click', backToHome);
+
+  function dragHasFiles(e) {
+    const dt = e.dataTransfer;
+    if (!dt || !dt.types) return false;
+    for (let i = 0; i < dt.types.length; i++) {
+      if (dt.types[i] === 'Files') return true;
+    }
+    return false;
+  }
+
+  function setDragging(on) {
+    if (on) {
+      body.classList.add('dragging');
+      clearIdle();
+    } else {
+      dragDepth = 0;
+      body.classList.remove('dragging');
+      bumpActivity();
+    }
+  }
+
+  window.addEventListener('dragenter', (e) => {
+    if (!inPlayerView() || !dragHasFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    setDragging(true);
+  });
+
+  window.addEventListener('dragover', (e) => {
+    if (!inPlayerView() || !dragHasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!body.classList.contains('dragging')) setDragging(true);
+  });
+
+  window.addEventListener('dragleave', (e) => {
+    if (!inPlayerView() || !dragHasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) setDragging(false);
+  });
+
+  window.addEventListener('drop', (e) => {
+    if (!inPlayerView() || !dragHasFiles(e)) return;
+    e.preventDefault();
+    setDragging(false);
+    if (library) {
+      library.handlePlayerDrop(e.dataTransfer);
+    } else {
+      const file = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) {
+        enterPlayerView();
+        playFile(file, file.name, true);
+      }
+    }
+  });
+
+  window.addEventListener('blur', () => {
+    if (inPlayerView() && body.classList.contains('dragging')) setDragging(false);
+  });
+
+  // ---- fullscreen ---------------------------------------------------------
+
+  function toggleFullscreen() {
+    if (host) {
+      // The desktop pill's window handles fullscreen itself; ask it and wait for the echo.
+      host.post({ type: 'fullscreen', on: !hostFullscreen });
+      bumpActivity();
+      return;
+    }
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      return;
+    }
+    const req = stage.requestFullscreen || stage.webkitRequestFullscreen;
+    if (!req) {
+      showToast('Fullscreen is not supported here');
+      return;
+    }
+    const p = req.call(stage);
+    if (p && p.catch) p.catch(() => showToast('Fullscreen is not available'));
+  }
+
+  fsBtn.addEventListener('click', toggleFullscreen);
+
+  document.addEventListener('fullscreenchange', () => {
+    const on = !!document.fullscreenElement;
+    applyFullscreenUi(on);
+    bumpActivity();
+  });
+
+  // ---- keyboard -----------------------------------------------------------
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyM') {
+      if (host) {
+        e.preventDefault();
+        if (!e.repeat) collapseToPill();
+      }
+      return;
+    }
+    if (!inPlayerView()) return;
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    const code = e.code;
+    const tag = document.activeElement && document.activeElement.tagName;
+    const onButton = tag === 'BUTTON';
+
+    switch (code) {
+      case 'Space':
+      case 'KeyK':
+        if (code === 'Space' && onButton) return; // let the focused button take Space
+        e.preventDefault();
+        if (!e.repeat) togglePlay();
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        nudge(e.shiftKey ? -10 : -5);
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        nudge(e.shiftKey ? 10 : 5);
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        setVolume((video.muted ? 0 : video.volume) + 0.05);
+        break;
+      case 'ArrowDown':
+        e.preventDefault();
+        setVolume((video.muted ? 0 : video.volume) - 0.05);
+        break;
+      case 'KeyM':
+        if (!e.repeat) toggleMute();
+        break;
+      case 'KeyF':
+        e.preventDefault();
+        if (!e.repeat) toggleFullscreen();
+        break;
+      case 'KeyO':
+        e.preventDefault();
+        if (!e.repeat) {
+          if (library) library.pickFiles({ playFirst: true });
+        }
+        break;
+      case 'Escape':
+        if (host) {
+          e.preventDefault();
+          if (!e.repeat) {
+            if (hostFullscreen) host.post({ type: 'fullscreen', on: false });
+            else collapseToPill();
+          }
+        } else if (!e.repeat) {
+          if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+          else backToHome();
+        }
+        break;
+      case 'Home':
+        e.preventDefault();
+        nudge(-Math.max(durationOf(), 0));
+        break;
+      case 'End':
+        e.preventDefault();
+        nudge(Math.max(durationOf(), 0));
+        break;
+      default:
+        break;
+    }
+    bumpActivity();
+  });
+
+  // ---- auto-hide controls -------------------------------------------------
+
+  function clearIdle() {
+    clearTimeout(idleTimer);
+    idleTimer = 0;
+    body.classList.remove('idle');
+  }
+
+  function bumpActivity() {
+    body.classList.remove('idle');
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = 0;
+    }
+    if (!inPlayerView() || !isPlaying() || isSeeking || hoveringDock || body.classList.contains('dragging')) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = 0;
+      if (inPlayerView() && isPlaying() && !isSeeking && !hoveringDock && !body.classList.contains('dragging') && !document.hidden) {
+        body.classList.add('idle');
+      }
+    }, 2800);
+  }
+
+  dock.addEventListener('pointerenter', () => {
+    hoveringDock = true;
+    bumpActivity();
+  });
+
+  dock.addEventListener('pointerleave', () => {
+    hoveringDock = false;
+    bumpActivity();
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!inPlayerView()) return;
+    const x = e.clientX, y = e.clientY;
+    const dr = dock.getBoundingClientRect();
+    const over = x >= dr.left - 14 && x <= dr.right + 14 && y >= dr.top - 14 && y <= dr.bottom + 14;
+    if (over) {
+      const nx = (x - (dr.left + dr.width / 2)) / Math.max(dr.width / 2, 1);
+      const ny = (y - (dr.top + dr.height / 2)) / Math.max(dr.height / 2, 1);
+      let tx = BASE_LX * 0.35 + nx * 0.9 * 0.65;
+      let ty = BASE_LY * 0.35 + (ny * 0.7 - 0.35) * 0.65;
+      const l = Math.hypot(tx, ty) || 1;
+      lightTargetX = tx / l;
+      lightTargetY = ty / l;
+    } else {
+      lightTargetX = BASE_LX;
+      lightTargetY = BASE_LY;
+    }
+    bumpActivity();
+  }, { passive: true });
+
+  document.documentElement.addEventListener('pointerleave', () => {
+    lightTargetX = BASE_LX;
+    lightTargetY = BASE_LY;
+  });
+
+  window.addEventListener('pointerdown', bumpActivity, { passive: true });
+  window.addEventListener('wheel', bumpActivity, { passive: true });
+  window.addEventListener('resize', () => bumpActivity());
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) bumpActivity();
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  });
+
+  // ---- the liquid glass overlay (WebGL) -----------------------------------
+
+  const VERT_SRC = `
+    attribute vec2 aPos;
+    void main() {
+      gl_Position = vec4(aPos, 0.0, 1.0);
+    }
+  `;
+
+  const FRAG_SRC = `
+    precision highp float;
+
+    uniform vec2  uRes;       // canvas size in device pixels
+    uniform vec2  uCss;       // canvas size in CSS pixels
+    uniform vec4  uVideoRect; // the video's contain-fit rect inside the stage, CSS px
+    uniform vec4  uPill;      // pill centre x,y and half extents x,y, CSS px
+    uniform vec4  uPlay;      // play circle centre x,y and radius, CSS px
+    uniform vec2  uLight;     // light direction, unit
+    uniform float uPulse;     // 0..1 while a click ripple is alive, < 0 otherwise
+    uniform float uTime;
+    uniform sampler2D uVideo;
+
+    const float TAU = 6.28318530718;
+
+    float sq(float x) { return x * x; }
+
+    vec3 grab(vec2 css) {
+      vec2 uv = (css - uVideoRect.xy) / uVideoRect.zw;
+      if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);
+      return texture2D(uVideo, uv).rgb;
+    }
+
+    vec3 film(float x) {
+      return 0.5 + 0.5 * cos(TAU * (x + vec3(0.0, 0.33, 0.62)));
+    }
+
+    float lens(float t) {
+      return 1.0 - sqrt(max(1.0 - t * t, 0.0));
+    }
+
+    float sdRoundBox(vec2 p, vec2 b, float r, out vec2 n) {
+      vec2 q = abs(p) - b + r;
+      vec2 m = max(q, 0.0);
+      float l = length(m);
+      if (l > 1e-4) n = sign(p) * m / l;
+      else n = q.x > q.y ? vec2(sign(p.x), 0.0) : vec2(0.0, sign(p.y));
+      return l + min(max(q.x, q.y), 0.0) - r;
+    }
+
+    // Refract + chromatic split + a small round blur, all read from the video.
+    vec3 refraction(vec2 at, vec2 off, float radius) {
+      vec2 oR = off * 0.90;
+      vec2 oG = off;
+      vec2 oB = off * 1.11;
+      vec3 acc = vec3(grab(at + oR).r, grab(at + oG).g, grab(at + oB).b);
+      float w = 1.0;
+      for (int i = 0; i < 6; i++) {
+        float a = float(i) * 2.39996 + 0.7;
+        float k = sqrt((float(i) + 0.5) / 6.0);
+        vec2 d = radius * k * vec2(cos(a), sin(a));
+        acc += vec3(grab(at + d + oR).r, grab(at + d + oG).g, grab(at + d + oB).b);
+        w += 1.0;
+      }
+      return acc / w;
+    }
+
+    float pulseWave(vec2 p) {
+      if (uPulse < 0.0) return 0.0;
+      float pr = uPulse * 190.0;
+      float d = length(p - uPlay.xy);
+      return exp(-sq((d - pr) / 20.0)) * (1.0 - uPulse);
+    }
+
+    vec4 glassPart(vec2 p, float sd, vec2 n, float edgeW, float maxRefr,
+                   float frostBase, float frostEdge, float dim,
+                   float localY, float halfH, float stripX) {
+      float cov = 1.0 - smoothstep(-0.8, 0.8, sd);
+      if (cov <= 0.0) return vec4(0.0);
+
+      // 0 at the rim, 1 at the middle: how strongly the glass bends light here.
+      float t = clamp(1.0 + sd / edgeW, 0.0, 1.0);
+      float wave = pulseWave(p);
+      vec2 fromPlay = p - uPlay.xy;
+      vec2 dir = fromPlay / max(length(fromPlay), 1e-3);
+      vec2 off = -n * lens(t) * maxRefr + dir * wave * 9.0;
+
+      float r = frostBase + frostEdge * t * t * t;
+      vec3 col = refraction(p, off, r);
+      col = col * dim + 0.015;
+      col += vec3(wave * 0.14);
+
+      vec2 nd = dot(n, n) > 1e-6 ? n : vec2(0.0, -1.0);
+      float L = dot(nd, uLight);
+      float filmMix = 0.10 * pow(t, 4.0);
+      col = mix(col, film(atan(nd.y, nd.x) / TAU + stripX * 0.0014 + uTime * 0.022), filmMix);
+
+      // the rim: a hairline highlight, a soft inner glow and a top sheen
+      float hair = clamp(1.0 - abs(sd + 1.15) / 1.35, 0.0, 1.0);
+      float up = max(L, 0.0);
+      float spec = hair * (0.20 + 0.60 * L * L);
+      spec += t * t * t * (0.035 + 0.16 * up * up);
+      float sheen = clamp(1.0 - (localY + halfH) / (halfH * 1.55), 0.0, 1.0);
+      spec += 0.06 * sheen * sheen;
+      col += vec3(spec);
+      col -= 0.055 * t * t * max(-L, 0.0);
+
+      col = clamp(col, 0.0, 1.0);
+      return vec4(col * cov, cov);
+    }
+
+    void main() {
+      vec2 p = vec2(gl_FragCoord.x / uRes.x * uCss.x,
+                    (1.0 - gl_FragCoord.y / uRes.y) * uCss.y);
+
+      vec2 cP = uPill.xy;
+      vec2 bP = uPill.zw;
+      vec2 cC = uPlay.xy;
+      float R = uPlay.z;
+
+      bool nearPill = abs(p.x - cP.x) < bP.x + 48.0 && abs(p.y - cP.y) < bP.y + 48.0;
+      bool nearPlay = length(p - cC) < R + 48.0;
+      if (!nearPill && !nearPlay) { gl_FragColor = vec4(0.0); return; }
+
+      vec4 acc = vec4(0.0);
+      float shadowA = 0.0;
+
+      if (nearPill) {
+        vec2 n;
+        float sd = sdRoundBox(p - cP, bP, bP.y, n);
+        vec2 nTmp;
+        float sdS = sdRoundBox(p - cP - vec2(0.0, 7.0), bP, bP.y, nTmp);
+        float x = max(sdS + 3.0, 0.0);
+        shadowA = max(shadowA, 0.23 * exp(-x * x / 95.0) + 0.09 * exp(-x * x / 480.0));
+        vec4 g = glassPart(p, sd, n, bP.y * 0.78, bP.y * 1.20, 2.0, 1.7, 0.84,
+                           p.y - cP.y, bP.y, p.x - cP.x);
+        acc = g;
+      }
+
+      if (nearPlay) {
+        vec2 dv = p - cC;
+        float dl = length(dv);
+        float sd = dl - R;
+        vec2 n = dv / max(dl, 1e-3);
+        float sdS = length(p - cC - vec2(0.0, 7.0)) - R;
+        float x = max(sdS + 3.0, 0.0);
+        shadowA = max(shadowA, 0.23 * exp(-x * x / 95.0) + 0.09 * exp(-x * x / 480.0));
+        vec4 g = glassPart(p, sd, n, R * 0.86, R * 1.05, 1.3, 1.6, 0.83,
+                           dv.y, R, dv.x);
+        acc = acc + g * (1.0 - acc.a);
+      }
+
+      float cov = clamp(acc.a, 0.0, 1.0);
+      float sh = shadowA * (1.0 - cov);
+      gl_FragColor = vec4(acc.rgb, cov + sh);
+    }
+  `;
+
+  function createGlass() {
+    if (!canvas) return null;
+    let gl = null;
+    try {
+      gl = canvas.getContext('webgl', {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+        powerPreference: 'high-performance',
+      });
+    } catch (err) {
+      gl = null;
+    }
+    if (!gl) return null;
+
+    let failed = false;
+
+    function fail(err) {
+      if (failed) return;
+      failed = true;
+      if (err) console.warn('[Velo] glass overlay disabled:', err && err.message ? err.message : err);
+      body.classList.add('no-gl');
+    }
+
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      if (!sh) throw new Error('could not create shader');
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(sh);
+        gl.deleteShader(sh);
+        throw new Error('shader compile failed: ' + log);
+      }
+      return sh;
+    }
+
+    let prog, tex;
+    try {
+      const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
+      const fs = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
+      prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.bindAttribLocation(prog, 0, 'aPos');
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        throw new Error('program link failed: ' + gl.getProgramInfoLog(prog));
+      }
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+      tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+
+      gl.useProgram(prog);
+      gl.uniform1i(gl.getUniformLocation(prog, 'uVideo'), 0);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.DEPTH_TEST);
+    } catch (err) {
+      fail(err);
+      return null;
+    }
+
+    const U = {};
+    ['uRes', 'uCss', 'uVideoRect', 'uPill', 'uPlay', 'uLight', 'uPulse', 'uTime'].forEach((name) => {
+      U[name] = gl.getUniformLocation(prog, name);
+    });
+
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      fail(new Error('context lost'));
+    });
+
+    const startTime = performance.now();
+    let lastVideoTime = -1;
+    let lastReadyState = -1;
+    let lightX = BASE_LX;
+    let lightY = BASE_LY;
+
+    // a new source may start at the same time/readyState as the old one
+    function forgetFrame() {
+      lastVideoTime = -1;
+      lastReadyState = -1;
+    }
+    video.addEventListener('loadstart', forgetFrame);
+    video.addEventListener('emptied', forgetFrame);
+
+    function uploadFrame() {
+      if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+      const t = video.currentTime;
+      if (t === lastVideoTime && video.readyState === lastReadyState) return true;
+      try {
+        // clear any stale GL error so we can catch upload failures (e.g. tainted file:// video)
+        for (let guard = 0; guard < 8 && gl.getError() !== gl.NO_ERROR; guard++) { /* drain */ }
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        const err = gl.getError();
+        if (err !== gl.NO_ERROR) throw new Error('video upload failed (GL error ' + err + ')');
+      } catch (err) {
+        fail(err);
+        return false;
+      }
+      lastVideoTime = t;
+      lastReadyState = video.readyState;
+      return true;
+    }
+
+    function resizeCanvas() {
+      const cw = canvas.clientWidth;
+      const ch = canvas.clientHeight;
+      if (!cw || !ch) return null;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.round(cw * dpr));
+      const h = Math.max(1, Math.round(ch * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      return { cw, ch };
+    }
+
+    function render(now, dt) {
+      if (failed) return;
+      const size = resizeCanvas();
+      if (!size || !uploadFrame()) return;
+
+      const pr = pill.getBoundingClientRect();
+      const br = playBtn.getBoundingClientRect();
+      if (pr.width < 2 || br.width < 2) return;
+
+      const { cw, ch } = size;
+      const vw = video.videoWidth || 16;
+      const vh = video.videoHeight || 9;
+      const fit = Math.min(cw / vw, ch / vh);
+      const rw = vw * fit;
+      const rh = vh * fit;
+      const rx = (cw - rw) * 0.5;
+      const ry = (ch - rh) * 0.5;
+
+      // ease the light toward the pointer
+      const k = 1 - Math.exp(-dt * 9);
+      lightX += (lightTargetX - lightX) * k;
+      lightY += (lightTargetY - lightY) * k;
+      const ll = Math.hypot(lightX, lightY) || 1;
+      lightX /= ll;
+      lightY /= ll;
+
+      let pulse = -1;
+      if (pulseStart > 0) {
+        const p = (now - pulseStart) / 850;
+        if (p >= 1) pulseStart = 0;
+        else pulse = p;
+      }
+
+      gl.useProgram(prog);
+      gl.uniform2f(U.uRes, canvas.width, canvas.height);
+      gl.uniform2f(U.uCss, cw, ch);
+      gl.uniform4f(U.uVideoRect, rx, ry, rw, rh);
+      gl.uniform4f(U.uPill, pr.left + pr.width * 0.5, pr.top + pr.height * 0.5, pr.width * 0.5, pr.height * 0.5);
+      gl.uniform4f(U.uPlay, br.left + br.width * 0.5, br.top + br.height * 0.5, Math.min(br.width, br.height) * 0.5, 0);
+      gl.uniform2f(U.uLight, lightX, lightY);
+      gl.uniform1f(U.uPulse, pulse);
+      gl.uniform1f(U.uTime, (now - startTime) / 1000);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    return { render, fail };
+  }
+
+  // ---- one frame loop for timeline + glass --------------------------------
+
+  let lastTick = performance.now();
+
+  function tick(now) {
+    requestAnimationFrame(tick);
+    const dt = Math.min(Math.max((now - lastTick) / 1000, 0), 0.1);
+    lastTick = now;
+
+    if (!isSeeking && isPlaying()) updateTimeline();
+
+    if (glass && inPlayerView() && !document.hidden && body.classList.contains('ready') && !body.classList.contains('idle')) {
+      glass.render(now, dt);
+    }
+  }
+
+  // ---- boot ---------------------------------------------------------------
+
+  function initHost() {
+    if (!host) return;
+    body.classList.add('host');
+    host.listen((msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'cmd') {
+        if (!inPlayerView()) return;
+        switch (msg.name) {
+          case 'toggle': togglePlay(); break;
+          case 'play': if (!isPlaying()) togglePlay(); break;
+          case 'pause': if (isPlaying()) togglePlay(); break;
+          case 'seek': seekToTime(Number(msg.posMs) / 1000); break;
+          case 'seekBy': nudge(Number(msg.delta) || 0); sendState(); break;
+          default: break;
+        }
+      } else if (msg.type === 'fullscreen') {
+        hostFullscreen = !!msg.on;
+        applyFullscreenUi(hostFullscreen);
+        updateTimeline(true);
+        bumpActivity();
+      }
+    });
+    sendState();
+    setInterval(() => { if (inPlayerView() && isPlaying()) sendState(); }, 500);
+  }
+
+  syncPlaying();
+  updateTimeline(true);
+  initHost();
+
+  glass = createGlass();
+  if (!glass) body.classList.add('no-gl');
+
+  if (library) {
+    library.init({
+      onOpen: openLibraryItem,
+      toast: showToast,
+    });
+  }
+
+  requestAnimationFrame(tick);
+})();

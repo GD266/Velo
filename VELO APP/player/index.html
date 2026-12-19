@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#05060a">
+  <title>Velo — Player</title>
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="home.css">
+</head>
+<body class="view-home">
+  <div class="home" id="home">
+    <aside class="home-side">
+      <div class="home-brand">
+        <img class="home-mark" src="logo.png" alt="" draggable="false">
+        <span class="home-brand-name">Velo</span>
+      </div>
+
+      <nav class="home-nav" aria-label="Library">
+        <button class="nav-item is-active" type="button" data-view="home" title="Home">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 10.4 12 4l8 6.4V19a1.6 1.6 0 0 1-1.6 1.6h-4.1v-5.4H9.7v5.4H5.6A1.6 1.6 0 0 1 4 19v-8.6z"
+                  fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          </svg>
+          <span>Home</span>
+        </button>
+        <button class="nav-item" type="button" data-view="library" title="Video library">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3.2" y="5" width="17.6" height="14" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M8 5v14M16 5v14M3.2 9.5H8M3.2 14.5H8M16 9.5h4.8M16 14.5h4.8"
+                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span>Video library</span>
+          <span class="nav-count" id="libraryCount"></span>
+        </button>
+      </nav>
+
+      <div class="side-folders-wrap" id="sideFoldersWrap" hidden>
+        <div class="side-label">Folders</div>
+        <div class="side-folders" id="sideFolders"></div>
+      </div>
+
+      <div class="home-side-foot">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 3.2 5 6v5.4c0 4.3 2.8 7.5 7 9.4 4.2-1.9 7-5.1 7-9.4V6l-7-2.8z"
+                fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+          <path d="m9 12 2.1 2.1L15 10.3" fill="none" stroke="currentColor" stroke-width="1.7"
+                stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>Your videos stay on this PC</span>
+      </div>
+    </aside>
+
+    <section class="home-main" id="homeMain">
+      <header class="home-top">
+        <label class="search-box" for="librarySearch">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <path d="m16 16 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <input id="librarySearch" type="search" placeholder="Search your library" autocomplete="off"
+                 spellcheck="false" aria-label="Search your library">
+          <button class="search-clear" id="searchClear" type="button" aria-label="Clear search" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </label>
+
+        <div class="home-actions">
+          <button class="home-btn primary" type="button" data-action="add-videos" title="Choose videos to play">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+            </svg>
+            <span>Add videos</span>
+          </button>
+          <button class="home-btn" type="button" data-action="add-folder" title="Add a folder to your library">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3.5 7.6A2.1 2.1 0 0 1 5.6 5.5h3.3l1.9 2.1h7.6a2.1 2.1 0 0 1 2.1 2.1v6.8a2.1 2.1 0 0 1-2.1 2.1H5.6a2.1 2.1 0 0 1-2.1-2.1V7.6z"
+                    fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="M12 11.3v5.2M9.4 13.9h5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            <span>Add folder</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="home-scroll" id="homeScroll">
+        <div class="home-body" id="homeBody">
+          <div class="home-loading"><span class="spinner"></span><span>Loading library…</span></div>
+        </div>
+      </div>
+
+      <div class="home-drop" id="homeDrop" aria-hidden="true">
+        <div class="home-drop-card">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 16V6M8 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M4.5 15.5v2A2.5 2.5 0 0 0 7 20h10a2.5 2.5 0 0 0 2.5-2.5v-2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+          </svg>
+          <div class="home-drop-title">Drop to add to your library</div>
+          <div class="home-drop-sub">Videos and folders both work</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <main id="stage" class="stage" aria-label="Video player">
+    <video id="video" preload="auto" playsinline></video>
+    <div class="vignette" aria-hidden="true"></div>
+
+    <!-- The glass itself: refracts the video behind the pill and the play button. -->
+    <canvas id="glass" class="glass-canvas" aria-hidden="true"></canvas>
+
+    <div class="ui-layer" id="ui">
+      <header class="topbar">
+        <div class="top-left">
+          <button class="chip glass-chip icon-only" id="homeBtn" type="button"
+                  title="Back to library" aria-label="Back to library">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor"
+                    stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <div class="brand glass-chip">
+            <img class="brand-mark" src="logo.png" alt="" draggable="false">
+            <span class="brand-name">Velo</span>
+            <span class="brand-sub" id="mediaName" hidden></span>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <button class="chip glass-chip icon-only" id="fsBtn" type="button" title="Fullscreen (F)" aria-label="Fullscreen">
+            <svg class="fs-enter" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9 4.5H5.5a1 1 0 0 0-1 1V9M15 4.5h3.5a1 1 0 0 1 1 1V9M19.5 15v3.5a1 1 0 0 1-1 1H15M4.5 15v3.5a1 1 0 0 0 1 1H9"
+                    fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+            </svg>
+            <svg class="fs-exit" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4.5 9H9V4.5M19.5 9H15V4.5M15 19.5V15h4.5M9 19.5V15H4.5"
+                    fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="dock" id="dock">
+        <div class="pill" id="pill">
+          <span class="time" id="cur">0:00</span>
+          <div class="seek" id="seek">
+            <input type="range" id="seekInput" min="0" max="1000" step="1" value="0" aria-label="Seek">
+            <div class="seek-track" aria-hidden="true">
+              <div class="seek-fill" id="seekFill"></div>
+              <div class="seek-knob" id="seekKnob"></div>
+            </div>
+          </div>
+          <span class="time dur" id="dur">0:00</span>
+        </div>
+
+        <button class="play" id="playBtn" type="button" aria-label="Play">
+          <svg class="icon icon-play" viewBox="0 0 24 24" aria-hidden="true">
+            <path transform="translate(-2.3 .9)" d="M8.2 4.7c0-1.1 1.2-1.8 2.2-1.2l10.1 6.1c.9.6.9 1.9 0 2.5L10.4 18.2c-1 .6-2.2-.1-2.2-1.2V4.7z"/>
+          </svg>
+          <svg class="icon icon-pause" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="6" y="4.5" width="4.3" height="15" rx="2.15"/>
+            <rect x="13.7" y="4.5" width="4.3" height="15" rx="2.15"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="drop-hint" id="dropHint">Drop video to play</div>
+    </div>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <input type="file" id="libraryFileInput" multiple hidden
+         accept="video/*,.mp4,.m4v,.webm,.mov,.mkv,.avi,.ogv,.ogg,.wmv,.flv,.3gp,.m2ts">
+  <input type="file" id="libraryFolderInput" webkitdirectory multiple hidden>
+
+  <script src="library.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
