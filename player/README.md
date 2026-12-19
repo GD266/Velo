@@ -1,16 +1,16 @@
 # Velo — Player
 
-A fullscreen video player that takes its looks from the Velo desktop app: a clear glass pill with a timeline, with a round glass play button beside it, floating over the video.
+A video player that takes its looks from the Velo desktop app: a Home page with a local video library, and a fullscreen stage with a clear glass pill for the timeline and a round glass play button floating over the video.
 
 ```
 player/
-  index.html        page and controls
-  styles.css        layout, type and top-bar chips
-  app.js            playback, keyboard, drag & drop, and the WebGL glass
+  index.html        Home / library page, video stage and controls
+  styles.css        video stage, glass chrome, responsive rules
+  home.css          Home and Video library layout
+  library.js        library storage, folder scanning, thumbnails, Home UI
+  app.js            playback, keyboard, drag & drop, host bridge, WebGL glass
   serve.py          tiny localhost server (Range support + opens the browser)
   start.bat         double-click launcher for Windows
-  assets/demo.mp4   bundled demo clip (36 s, gradient spiral)
-  assets/demo-poster.jpg  poster frame shown before the clip loads
 ```
 
 ## Run
@@ -25,13 +25,25 @@ Then open the address it prints (usually `http://127.0.0.1:8765/`). Any port is 
 
 Serving over localhost lets the WebGL shader read the video frame and bend it behind the glass. If you open `index.html` straight from disk, the player still works, but the controls fall back to CSS backdrop glass where the browser blocks video textures.
 
+## Home and the video library
+
+The player opens on **Home**, which is empty until you add something:
+
+- **Add videos** picks one or more video files; **Add folder** adds every video inside a folder (and its subfolders).
+- You can also drag and drop videos or folders anywhere on the Home page.
+- Added videos appear as thumbnail cards with duration, resolution and size. Click a card to play it; use the **×** on a card to remove it from the library (the file on disk is never touched).
+- **Video library** in the sidebar shows every video with folder filters and sorting. Each added folder is listed in the sidebar; removing a folder only removes it from the library.
+- Search on the top bar filters cards by name or folder (`Ctrl+F` or `/` focuses it).
+
+In WebView2 (and Chromium browsers) Velo keeps file and folder handles plus small thumbnails in IndexedDB, so the library survives a restart and re-scans folders for new videos without re-adding them. In browsers without the File System Access API it falls back to normal file inputs for the current session. Nothing is uploaded; the page has no network code.
+
 ## Inside the desktop app
 
 This folder is also the big form of the [Velo](../README.md) desktop app. `Velo.exe` shows `index.html?host=1` in an embedded WebView2 window (the page is mapped to `https://velo.local/`, with no network involved). In that mode only:
 
-- a **Pill** chip appears in the top bar, and `Ctrl+M` collapses back to the compact pill;
+- a **Pill** chip appears on Home and in the player top bar, and `Ctrl+M` collapses back to the compact pill;
 - fullscreen is handled by the native window (the **Fullscreen** chip, `F`, double-click or `Esc`), not by the browser Fullscreen API;
-- the page sends `{type:'state', title, playing, pos, dur, muted, hasMedia, ready}` to the host so the pill can draw the video and show its timeline;
+- the page sends `{type:'state', title, playing, pos, dur, muted, hasMedia, ready}` to the host so the pill can draw the video and show its timeline (on Home `hasMedia` is `false`);
 - the pill drives the video through `{type:'cmd', name:'toggle'|'play'|'pause'|'seek'|'seekBy', ...}`, and `{type:'collapse'}` folds the window back into the pill.
 
 The bridge only exists when `window.chrome.webview` is present, so the standalone player in a normal browser is unchanged and never shows the **Pill** chip. While folded, the window is minimized and the video keeps playing.
@@ -40,15 +52,18 @@ The bridge only exists when `window.chrome.webview` is present, so the standalon
 
 | Action | How |
 |---|---|
+| Add videos / a folder | **Add videos** / **Add folder** on Home (or drop files and folders on Home) |
+| Play from the library | Click a video card |
+| Back to Home | Back arrow chip at the top left of the player, `Esc` (standalone) |
 | Play / pause | Round glass button, click the video, `Space` or `K` |
 | Seek | Drag the line in the pill, or `←` / `→` (±5 s, `Shift` ±10 s) |
 | Start / end | `Home` / `End` |
-| Open a local video | **Open video** at top right, `O`, or drop a video file anywhere |
-| Fullscreen | Top-right button, `F`, or double-click the video |
+| Open a local video from the player | **Open video** at top right, `O`, or drop a video file anywhere |
+| Fullscreen | **Fullscreen** chip, `F`, or double-click the video |
 | Volume / mute | `↑` / `↓`, `M` |
 | Hide controls | They fade out by themselves while playing; move the mouse to bring them back |
 
-The demo clip loops nothing and has no sound; open any local video (MP4, WebM, MOV, MKV, …) to play your own media. Everything stays on your machine — no network code, no uploads.
+Opened files stay on your machine — no network code, no uploads.
 
 ## The glass
 

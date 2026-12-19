@@ -114,7 +114,7 @@ body.dragging .glass-canvas { opacity: 1; }
 body.dragging { cursor: copy; }
 
 body.idle .dock,
-body.idle .brand,
+body.idle .top-left > *,
 body.idle .top-actions { pointer-events: none; }
 
 /* ---- Top bar ---------------------------------------------------------- */
@@ -130,7 +130,15 @@ body.idle .top-actions { pointer-events: none; }
   pointer-events: none;
 }
 
-.brand,
+.top-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.top-left > *,
 .top-actions { pointer-events: auto; }
 
 .glass-chip {
@@ -170,6 +178,8 @@ body.idle .top-actions { pointer-events: none; }
   letter-spacing: .015em;
   white-space: nowrap;
 }
+
+.brand-sub:empty { display: none; }
 
 .brand-sub {
   min-width: 0;
@@ -461,7 +471,8 @@ body.dragging .drop-hint {
 }
 
 .toast {
-  position: absolute;
+  position: fixed;
+  z-index: 60;
   left: 50%;
   bottom: calc(var(--dock-bottom) + var(--play) + 20px + env(safe-area-inset-bottom, 0px));
   max-width: 80vw;

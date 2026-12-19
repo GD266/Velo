@@ -20,12 +20,14 @@
   const seekKnob = $('#seekKnob');
   const curEl = $('#cur');
   const durEl = $('#dur');
-  const fileInput = $('#fileInput');
   const openBtn = $('#openBtn');
   const fsBtn = $('#fsBtn');
   const toastEl = $('#toast');
   const mediaName = $('#mediaName');
   const pillBtn = $('#pillBtn');
+  const homeBtn = $('#homeBtn');
+  const homePillBtn = $('#homePillBtn');
+  const library = window.VeloLibrary || null;
 
   // ---- host bridge --------------------------------------------------------
   // When the page runs inside Velo's desktop big-player window (WebView2),
@@ -87,6 +89,10 @@
     if (el && el.textContent !== text) el.textContent = text;
   }
 
+  function inPlayerView() {
+    return body.classList.contains('view-player');
+  }
+
   function showToast(text, ms = 1300) {
     toastEl.textContent = text;
     toastEl.classList.add('show');
@@ -101,14 +107,16 @@
 
   function sendState() {
     if (!host) return;
+    const active = inPlayerView() && !!(video.currentSrc || video.getAttribute('src'));
+    const title = active ? ((mediaName.textContent || 'Video').trim() || 'Video') : 'Velo';
     host.post({
       type: 'state',
-      title: (mediaName.textContent || 'Video').trim() || 'Video',
-      playing: isPlaying(),
-      pos: Number.isFinite(video.currentTime) ? video.currentTime : 0,
-      dur: durationOf(),
+      title,
+      playing: active && isPlaying(),
+      pos: active && Number.isFinite(video.currentTime) ? video.currentTime : 0,
+      dur: active ? durationOf() : 0,
       muted: !!video.muted,
-      hasMedia: !!(video.currentSrc || video.getAttribute('src')),
+      hasMedia: active,
       ready: true,
     });
   }
@@ -321,10 +329,11 @@
   video.addEventListener('volumechange', sendState);
 
   video.addEventListener('error', () => {
+    if (!video.getAttribute('src')) return;
     autoplayNext = false;
     markReady();
     syncPlaying();
-    showToast(objectUrl ? "Couldn't play that video" : "Couldn't load the demo video", 3000);
+    showToast("Couldn't play that video", 3000);
     sendState();
   });
 
@@ -333,34 +342,84 @@
   function isVideoFile(file) {
     if (!file) return false;
     if (file.type && file.type.toLowerCase().startsWith('video/')) return true;
-    return /\.(mp4|m4v|webm|mov|ogv|ogg|mkv|avi)$/i.test(file.name || '');
+    return /\.(mp4|m4v|webm|mov|ogv|ogg|mkv|avi|wmv|flv|3gp|m2ts)$/i.test(file.name || '');
   }
 
-  function openFile(file, autoplay = true) {
+  function enterPlayerView() {
+    body.classList.remove('view-home');
+    body.classList.add('view-player');
+  }
+
+  function playFile(file, displayName = '', autoplay = true) {
     if (!isVideoFile(file)) {
       showToast('That file is not a video');
       return;
     }
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = URL.createObjectURL(file);
-    setText(mediaName, (file.name || 'Video').replace(/\.[^.]+$/, '') || file.name);
+    const rawName = displayName || file.name || 'Video';
+    const title = rawName.replace(/\.[^.]+$/, '') || rawName;
+    setText(mediaName, title);
+    mediaName.hidden = !title;
     autoplayNext = autoplay;
+    body.classList.add('loading');
+    body.classList.remove('ready', 'idle', 'playing');
     video.src = objectUrl;
     video.load();
     syncPlaying();
     updateTimeline(true);
-    showToast(`Opening ${file.name}`, 1300);
+    showToast(`Opening ${rawName}`, 1300);
     sendState();
     bumpActivity();
   }
 
-  openBtn.addEventListener('click', () => fileInput.click());
+  function openLibraryItem(item, file) {
+    enterPlayerView();
+    clearIdle();
+    playFile(file, item && item.name ? item.name : file.name, true);
+  }
 
-  fileInput.addEventListener('change', () => {
-    const file = fileInput.files && fileInput.files[0];
-    fileInput.value = '';
-    if (file) openFile(file, true);
+  function closeVideo() {
+    if (!video.paused) video.pause();
+    video.removeAttribute('src');
+    try { video.load(); } catch (err) { /* ignore */ }
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    }
+    autoplayNext = false;
+    isSeeking = false;
+    body.classList.remove('loading', 'ready', 'playing', 'idle', 'seeking', 'dragging');
+    clearIdle();
+    setText(mediaName, '');
+    mediaName.hidden = true;
+    setText(curEl, '0:00');
+    setText(durEl, '0:00');
+    paintRange(0, 0);
+    seekInput.value = '0';
+    seekInput.setAttribute('aria-valuetext', '0:00 of 0:00');
+    syncPlaying();
+  }
+
+  function backToHome() {
+    if (!inPlayerView()) return;
+    if (hostFullscreen) {
+      host.post({ type: 'fullscreen', on: false });
+      hostFullscreen = false;
+      applyFullscreenUi(false);
+    }
+    closeVideo();
+    body.classList.remove('view-player');
+    body.classList.add('view-home');
+    sendState();
+    if (library && library.onShowHome) library.onShowHome();
+  }
+
+  openBtn.addEventListener('click', () => {
+    if (library) library.pickFiles({ playFirst: true });
   });
+
+  if (homeBtn) homeBtn.addEventListener('click', backToHome);
 
   function dragHasFiles(e) {
     const dt = e.dataTransfer;
@@ -383,35 +442,42 @@
   }
 
   window.addEventListener('dragenter', (e) => {
-    if (!dragHasFiles(e)) return;
+    if (!inPlayerView() || !dragHasFiles(e)) return;
     e.preventDefault();
     dragDepth++;
     setDragging(true);
   });
 
   window.addEventListener('dragover', (e) => {
-    if (!dragHasFiles(e)) return;
+    if (!inPlayerView() || !dragHasFiles(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
     if (!body.classList.contains('dragging')) setDragging(true);
   });
 
   window.addEventListener('dragleave', (e) => {
-    if (!dragHasFiles(e)) return;
+    if (!inPlayerView() || !dragHasFiles(e)) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) setDragging(false);
   });
 
   window.addEventListener('drop', (e) => {
-    if (!dragHasFiles(e)) return;
+    if (!inPlayerView() || !dragHasFiles(e)) return;
     e.preventDefault();
-    const file = e.dataTransfer.files && e.dataTransfer.files[0];
     setDragging(false);
-    if (file) openFile(file, true);
+    if (library) {
+      library.handlePlayerDrop(e.dataTransfer);
+    } else {
+      const file = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) {
+        enterPlayerView();
+        playFile(file, file.name, true);
+      }
+    }
   });
 
   window.addEventListener('blur', () => {
-    if (body.classList.contains('dragging')) setDragging(false);
+    if (inPlayerView() && body.classList.contains('dragging')) setDragging(false);
   });
 
   // ---- fullscreen ---------------------------------------------------------
@@ -454,6 +520,7 @@
       }
       return;
     }
+    if (!inPlayerView()) return;
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
     const code = e.code;
     const tag = document.activeElement && document.activeElement.tagName;
@@ -491,7 +558,9 @@
         break;
       case 'KeyO':
         e.preventDefault();
-        if (!e.repeat) fileInput.click();
+        if (!e.repeat) {
+          if (library) library.pickFiles({ playFirst: true });
+        }
         break;
       case 'Escape':
         if (host) {
@@ -500,6 +569,9 @@
             if (hostFullscreen) host.post({ type: 'fullscreen', on: false });
             else collapseToPill();
           }
+        } else if (!e.repeat) {
+          if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+          else backToHome();
         }
         break;
       case 'Home':
@@ -530,10 +602,10 @@
       clearTimeout(idleTimer);
       idleTimer = 0;
     }
-    if (!isPlaying() || isSeeking || hoveringDock || body.classList.contains('dragging')) return;
+    if (!inPlayerView() || !isPlaying() || isSeeking || hoveringDock || body.classList.contains('dragging')) return;
     idleTimer = setTimeout(() => {
       idleTimer = 0;
-      if (isPlaying() && !isSeeking && !hoveringDock && !body.classList.contains('dragging') && !document.hidden) {
+      if (inPlayerView() && isPlaying() && !isSeeking && !hoveringDock && !body.classList.contains('dragging') && !document.hidden) {
         body.classList.add('idle');
       }
     }, 2800);
@@ -550,6 +622,7 @@
   });
 
   window.addEventListener('pointermove', (e) => {
+    if (!inPlayerView()) return;
     const x = e.clientX, y = e.clientY;
     const dr = dock.getBoundingClientRect();
     const over = x >= dr.left - 14 && x <= dr.right + 14 && y >= dr.top - 14 && y <= dr.bottom + 14;
@@ -943,7 +1016,7 @@
 
     if (!isSeeking && isPlaying()) updateTimeline();
 
-    if (glass && !document.hidden && body.classList.contains('ready') && !body.classList.contains('idle')) {
+    if (glass && inPlayerView() && !document.hidden && body.classList.contains('ready') && !body.classList.contains('idle')) {
       glass.render(now, dt);
     }
   }
@@ -957,9 +1030,14 @@
       pillBtn.hidden = false;
       pillBtn.addEventListener('click', collapseToPill);
     }
+    if (homePillBtn) {
+      homePillBtn.hidden = false;
+      homePillBtn.addEventListener('click', collapseToPill);
+    }
     host.listen((msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'cmd') {
+        if (!inPlayerView()) return;
         switch (msg.name) {
           case 'toggle': togglePlay(); break;
           case 'play': if (!isPlaying()) togglePlay(); break;
@@ -976,7 +1054,7 @@
       }
     });
     sendState();
-    setInterval(() => { if (isPlaying()) sendState(); }, 500);
+    setInterval(() => { if (inPlayerView() && isPlaying()) sendState(); }, 500);
   }
 
   syncPlaying();
@@ -986,12 +1064,11 @@
   glass = createGlass();
   if (!glass) body.classList.add('no-gl');
 
-  if (video.readyState >= 2) {
-    markReady();
-    updateTimeline(true);
-  } else {
-    // in case the browser had the frame ready before this script ran
-    video.addEventListener('loadeddata', markReady, { once: true });
+  if (library) {
+    library.init({
+      onOpen: openLibraryItem,
+      toast: showToast,
+    });
   }
 
   requestAnimationFrame(tick);

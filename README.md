@@ -4,7 +4,7 @@
 
 <p align="center"><img src="docs/demo.webp" width="628" alt="The pill gliding over a picture, a page of text and code, bending them at its edges and in its drops"></p>
 
-Not a blurred panel and not a picture of glass: one pixel shader takes the live desktop under the window and refracts it, with a rim of colour. The compact pill is about 480 KB of C++ with no browser engine; its large form opens the bundled web video player in a WebView2 window, which draws the same glass over the video.
+Not a blurred panel and not a picture of glass: one pixel shader takes the live desktop under the window and refracts it, with a rim of colour. The compact pill is about 480 KB of C++ with no browser engine; its large form opens a Home page with a local video library and a web video player in a WebView2 window, which draws the same glass over the video.
 
 ## What it does
 
@@ -13,7 +13,7 @@ Not a blurred panel and not a picture of glass: one pixel shader takes the live 
 - **Dances.** Big drops follow the bass, middle ones the voice, small ones the treble. A kick sends a ripple from the cover and throws the drops as it passes. They also run from the pointer.
 - **Readable anywhere.** Every word and button picks white or dark ink by what is behind it.
 - **Plays along.** Previous, pause, next and seek, through Windows' own media controls.
-- **Grows into a player.** Click the cover or press `Ctrl+M` and the pill opens as a full video player with its own glass timeline and play button. Fold it back into the pill and the video keeps playing while the pill drives it.
+- **Grows into a player.** Click the cover or press `Ctrl+M` and the pill opens to a Home page with a local video library. Add videos and folders, pick a card, and the video plays in a full player with its own glass timeline and play button. Fold it back into the pill and the video keeps playing while the pill drives it.
 
 ## Install
 
@@ -37,7 +37,7 @@ The compact pill follows whichever source is active. While the video plays — o
 
 `Velo.exe --hidden` starts it out of sight, to wait for `Ctrl+M`. `Velo.exe --player` starts straight as the big player, or opens it in a copy that is already running. Both windows remember their place and size in `Velo.ini`.
 
-The big player is a normal resizable window with a 680 × 420 minimum. It plays the bundled demo clip and any local video you open with **Open video** or drop on it; files never leave your machine.
+The big player is a normal resizable window with a 680 × 420 minimum. It opens on a Home page with a video library: **Add videos**, **Add folder**, or drag and drop add local videos and folders, which show up as thumbnail cards. Click a card to play it; **Open video** or dropping a file on the player starts it right away. Files never leave your machine.
 
 ## Good to know
 
@@ -51,7 +51,7 @@ It looks at your screen and listens to your player, so this matters:
 
 - the picture of the desktop stays in video memory, and only the piece round the pill is drawn. It reaches the disk only when you ask for `--shot`;
 - with Spotifast it hears that program alone while Spotifast plays; when the big player's video plays, the speakers' mix. The sound is measured and dropped;
-- there is no network code. The big player page is loaded from the bundled `player` folder into the embedded WebView2, which keeps its local cache under `%LOCALAPPDATA%\Velo\WebView2`. The app writes `Velo.ini`, with the pill's and player's places on screen and where Spotifast is.
+- there is no network code. The big player page is loaded from the bundled `player` folder into the embedded WebView2, which keeps its local cache under `%LOCALAPPDATA%\Velo\WebView2`; the library's file and folder handles and small thumbnails live in that same local profile, and video files are never copied. The app writes `Velo.ini`, with the pill's and player's places on screen and where Spotifast is.
 
 ## Build
 
