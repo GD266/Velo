@@ -438,25 +438,27 @@ body.view-home .toast { bottom: 26px; }
 
 .home-btn.primary {
   background: linear-gradient(180deg,
-      rgba(185, 220, 255, .55) 0%,
-      rgba(143, 180, 255, .45) 45%,
-      rgba(127, 163, 255, .35) 100%);
-  border-color: rgba(150, 195, 255, .5);
-  color: #07101d;
+      rgba(255, 255, 255, .12) 0%,
+      rgba(255, 255, 255, .04) 45%,
+      rgba(255, 255, 255, .02) 100%);
+  border-color: rgba(255, 255, 255, .14);
+  color: rgba(255, 255, 255, .95);
   box-shadow:
-    0 1px 0 rgba(255, 255, 255, .7) inset,
-    0 10px 24px rgba(78, 124, 255, .3);
+    0 1px 0 rgba(255, 255, 255, .22) inset,
+    0 0 0 1px rgba(255, 255, 255, .06) inset,
+    0 10px 24px rgba(0, 0, 0, .28);
 }
 
 .home-btn.primary:hover {
+  border-color: rgba(255, 255, 255, .3);
   background: linear-gradient(180deg,
-      rgba(196, 226, 255, .65) 0%,
-      rgba(153, 188, 255, .55) 45%,
-      rgba(136, 171, 255, .45) 100%);
-  border-color: rgba(170, 205, 255, .65);
+      rgba(255, 255, 255, .2) 0%,
+      rgba(255, 255, 255, .08) 45%,
+      rgba(255, 255, 255, .04) 100%);
   box-shadow:
-    0 1px 0 rgba(255, 255, 255, .8) inset,
-    0 14px 28px rgba(78, 124, 255, .38);
+    0 1px 0 rgba(255, 255, 255, .35) inset,
+    0 0 0 1px rgba(255, 255, 255, .12) inset,
+    0 14px 28px rgba(0, 0, 0, .34);
 }
 
 .home-btn svg {
