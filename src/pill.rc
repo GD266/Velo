@@ -1,8 +1,8 @@
 #include <winver.h>
 1 ICON "pill.ico"
 1 VERSIONINFO
-FILEVERSION 1,1,0,0
-PRODUCTVERSION 1,1,0,0
+FILEVERSION 1,2,0,0
+PRODUCTVERSION 1,2,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -12,8 +12,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Velo"
       VALUE "ProductName", "Velo"
-      VALUE "FileVersion", "1.1.0"
-      VALUE "ProductVersion", "1.1.0"
+      VALUE "FileVersion", "1.2.0"
+      VALUE "ProductVersion", "1.2.0"
       VALUE "OriginalFilename", "Velo.exe"
       VALUE "LegalCopyright", "MIT License"
     END
