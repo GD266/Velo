@@ -9,9 +9,9 @@
   --ease: cubic-bezier(.2, .8, .2, 1);
 
   --pill-w: clamp(340px, 62vw, 720px);
-  --play: 68px;
   --repeat: 46px;
-  /* the timeline pill is exactly as thick as the round repeat button */
+  /* the repeat button, play button and timeline pill all share one size */
+  --play: var(--repeat);
   --pill-h: var(--repeat);
   --gap: 8px;
   --dock-bottom: clamp(26px, 5.4vh, 54px);
@@ -427,8 +427,8 @@ body.seeking .seek-knob {
 
 .play .icon {
   grid-area: 1 / 1;
-  width: 27px;
-  height: 27px;
+  width: 20px;
+  height: 20px;
   fill: currentColor;
   pointer-events: none;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .55));
@@ -573,9 +573,7 @@ body.no-gl .glass-chip {
 
 @media (max-width: 720px) {
   :root {
-    --play: 60px;
     --repeat: 40px;
-    --pill-h: var(--repeat);
     --dock-bottom: 22px;
   }
 
@@ -608,8 +606,8 @@ body.no-gl .glass-chip {
   .brand-sub { display: none; }
 
   .play .icon {
-    width: 24px;
-    height: 24px;
+    width: 18px;
+    height: 18px;
   }
 }
 
