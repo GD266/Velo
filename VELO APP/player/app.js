@@ -24,6 +24,16 @@
   const toastEl = $('#toast');
   const mediaName = $('#mediaName');
   const homeBtn = $('#homeBtn');
+  const repeatBtn = $('#repeatBtn');
+  const brandChip = $('.brand');
+  const notch = $('#notch');
+  const notchOpen = $('#notchOpen');
+  const notchTitle = $('#notchTitle');
+  const notchTime = $('#notchTime');
+  const notchPlay = $('#notchPlay');
+  const notchSeekInput = $('#notchSeekInput');
+  const notchFill = $('#notchFill');
+  const notchKnob = $('#notchKnob');
   const library = window.VeloLibrary || null;
 
   // ---- host bridge --------------------------------------------------------
@@ -52,6 +62,9 @@
   let glass = null;
   let objectUrl = null;
   let isSeeking = false;
+  let isNotchSeeking = false;
+  let repeatOne = false;
+  try { repeatOne = window.localStorage.getItem('velo.repeat') === '1'; } catch (err) { repeatOne = false; }
   let autoplayNext = false;
   let idleTimer = 0;
   let hoveringDock = false;
@@ -90,6 +103,11 @@
     return body.classList.contains('view-player');
   }
 
+  // The video stays loaded while the library is open and keeps playing there.
+  function hasMedia() {
+    return !!(video.currentSrc || video.getAttribute('src'));
+  }
+
   function showToast(text, ms = 1300) {
     toastEl.textContent = text;
     toastEl.classList.add('show');
@@ -124,7 +142,7 @@
 
   function sendState() {
     if (!host) return;
-    const active = inPlayerView() && !!(video.currentSrc || video.getAttribute('src'));
+    const active = hasMedia();
     const title = active ? ((mediaName.textContent || 'Video').trim() || 'Video') : 'Velo';
     host.post({
       type: 'state',
@@ -210,8 +228,73 @@
   seekInput.addEventListener('input', previewSeek);
   seekInput.addEventListener('change', finishSeek);
   seekInput.addEventListener('blur', finishSeek);
-  window.addEventListener('pointerup', () => { if (isSeeking) finishSeek(); });
-  window.addEventListener('pointercancel', () => { if (isSeeking) finishSeek(); });
+  window.addEventListener('pointerup', () => {
+    if (isSeeking) finishSeek();
+    if (isNotchSeeking) finishNotchSeek();
+  });
+  window.addEventListener('pointercancel', () => {
+    if (isSeeking) finishSeek();
+    if (isNotchSeeking) finishNotchSeek();
+  });
+
+  // ---- now-playing notch (the timeline that hangs from the top in the library) ----
+
+  function paintNotch(ratio, time, dur) {
+    if (!notch) return;
+    ratio = Math.min(1, Math.max(0, ratio));
+    notchFill.style.transform = `scaleX(${ratio.toFixed(5)})`;
+    notchKnob.style.left = `${(ratio * 100).toFixed(3)}%`;
+    setText(notchTime, `${fmtTime(time)} / ${fmtTime(dur)}`);
+    notchSeekInput.setAttribute('aria-valuetext', `${fmtTime(time)} of ${fmtTime(dur)}`);
+  }
+
+  function updateNotch() {
+    if (!notch) return;
+    const show = body.classList.contains('view-home') && hasMedia();
+    notch.hidden = !show;
+    body.classList.toggle('has-notch', show);
+    if (!show) return;
+    setText(notchTitle, (mediaName.textContent || 'Video').trim() || 'Video');
+    const playing = isPlaying();
+    notch.classList.toggle('is-playing', playing);
+    notchPlay.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    notchPlay.title = playing ? 'Pause' : 'Play';
+    if (isNotchSeeking) return;
+    const d = durationOf();
+    const t = Math.min(Math.max(video.currentTime || 0, 0), d || 0);
+    const ratio = d > 0 ? t / d : 0;
+    notchSeekInput.value = String(Math.round(ratio * 1000));
+    paintNotch(ratio, t, d);
+  }
+
+  function previewNotchSeek() {
+    const d = durationOf();
+    if (!d) return;
+    const ratio = Number(notchSeekInput.value) / 1000;
+    const t = ratio * d;
+    paintNotch(ratio, t, d);
+    try {
+      video.currentTime = Math.min(Math.max(t, 0), Math.max(d - 0.01, 0));
+    } catch (err) { /* not ready yet */ }
+  }
+
+  function finishNotchSeek() {
+    if (!isNotchSeeking) return;
+    isNotchSeeking = false;
+    previewNotchSeek();
+    updateTimeline(true);
+    updateNotch();
+    sendState();
+  }
+
+  if (notchSeekInput) {
+    notchSeekInput.addEventListener('pointerdown', () => {
+      isNotchSeeking = true;
+    });
+    notchSeekInput.addEventListener('input', previewNotchSeek);
+    notchSeekInput.addEventListener('change', finishNotchSeek);
+    notchSeekInput.addEventListener('blur', finishNotchSeek);
+  }
 
   // ---- transport ----------------------------------------------------------
 
@@ -242,6 +325,40 @@
   }
 
   playBtn.addEventListener('click', togglePlay);
+
+  // Repeat the playing video over and over until it is turned off again.
+  function applyRepeat() {
+    video.loop = repeatOne;
+    if (!repeatBtn) return;
+    repeatBtn.classList.toggle('is-on', repeatOne);
+    repeatBtn.setAttribute('aria-pressed', repeatOne ? 'true' : 'false');
+    repeatBtn.setAttribute('aria-label', repeatOne ? 'Repeat one: on' : 'Repeat: off');
+    repeatBtn.title = repeatOne ? 'Repeat one: on (R)' : 'Repeat: off (R)';
+  }
+
+  function toggleRepeat() {
+    repeatOne = !repeatOne;
+    applyRepeat();
+    try { window.localStorage.setItem('velo.repeat', repeatOne ? '1' : '0'); } catch (err) { /* ignore */ }
+    showToast(repeatOne ? 'Repeat one: on' : 'Repeat: off', 1200);
+    bumpActivity();
+  }
+
+  if (repeatBtn) repeatBtn.addEventListener('click', toggleRepeat);
+
+  function openPlayerFromNotch() {
+    if (!hasMedia()) return;
+    enterPlayerView();
+    clearIdle();
+    updateTimeline(true);
+    syncPlaying();
+    updateNotch();
+    sendState();
+    bumpActivity();
+  }
+
+  if (notchOpen) notchOpen.addEventListener('click', openPlayerFromNotch);
+  if (notchPlay) notchPlay.addEventListener('click', togglePlay);
 
   stage.addEventListener('click', (e) => {
     if (e.target.closest('button, input, #dock, .topbar')) return;
@@ -367,8 +484,9 @@
   }
 
   function enterPlayerView() {
-    body.classList.remove('view-home');
+    body.classList.remove('view-home', 'has-notch');
     body.classList.add('view-player');
+    if (notch) notch.hidden = true;
   }
 
   function playFile(file, displayName = '', autoplay = true) {
@@ -400,28 +518,6 @@
     playFile(file, item && item.name ? item.name : file.name, true);
   }
 
-  function closeVideo() {
-    if (!video.paused) video.pause();
-    video.removeAttribute('src');
-    try { video.load(); } catch (err) { /* ignore */ }
-    if (objectUrl) {
-      URL.revokeObjectURL(objectUrl);
-      objectUrl = null;
-    }
-    autoplayNext = false;
-    isSeeking = false;
-    body.classList.remove('loading', 'ready', 'playing', 'idle', 'seeking', 'dragging');
-    clearIdle();
-    setText(mediaName, '');
-    mediaName.hidden = true;
-    setText(curEl, '0:00');
-    setText(durEl, '0:00');
-    paintRange(0, 0);
-    seekInput.value = '0';
-    seekInput.setAttribute('aria-valuetext', '0:00 of 0:00');
-    syncPlaying();
-  }
-
   function backToHome() {
     if (!inPlayerView()) return;
     if (hostFullscreen) {
@@ -429,9 +525,12 @@
       hostFullscreen = false;
       applyFullscreenUi(false);
     }
-    closeVideo();
+    // Like a mini player: the library opens while the video carries on
+    // playing, and the notch at the top holds its timeline.
+    clearIdle();
     body.classList.remove('view-player');
     body.classList.add('view-home');
+    updateNotch();
     sendState();
     if (library && library.onShowHome) library.onShowHome();
   }
@@ -569,6 +668,9 @@
       case 'KeyM':
         if (!e.repeat) toggleMute();
         break;
+      case 'KeyR':
+        if (!e.repeat) toggleRepeat();
+        break;
       case 'KeyF':
         e.preventDefault();
         if (!e.repeat) toggleFullscreen();
@@ -690,7 +792,8 @@
     uniform vec2  uRes;       // canvas size in device pixels
     uniform vec2  uCss;       // canvas size in CSS pixels
     uniform vec4  uVideoRect; // the video's contain-fit rect inside the stage, CSS px
-    uniform vec4  uPill;      // pill centre x,y and half extents x,y, CSS px
+    uniform vec4  uShape[8];  // every glass button: centre x,y and half extents x,y, CSS px
+    uniform int   uShapeN;    // how many entries of uShape are in use
     uniform vec4  uPlay;      // play circle centre x,y and radius, CSS px
     uniform vec2  uLight;     // light direction, unit
     uniform float uPulse;     // 0..1 while a click ripple is alive, < 0 otherwise
@@ -698,6 +801,7 @@
     uniform sampler2D uVideo;
 
     const float TAU = 6.28318530718;
+    const int MAX_SHAPES = 8;
 
     float sq(float x) { return x * x; }
 
@@ -771,15 +875,16 @@
       float filmMix = 0.10 * pow(t, 4.0);
       col = mix(col, film(atan(nd.y, nd.x) / TAU + stripX * 0.0014 + uTime * 0.022), filmMix);
 
-      // the rim: a hairline highlight, a soft inner glow and a top sheen
+      // the rim: a hairline highlight, a soft inner glow and a top sheen.
+      // Kept low so the border reads as liquid glass instead of a white ring.
       float hair = clamp(1.0 - abs(sd + 1.15) / 1.35, 0.0, 1.0);
       float up = max(L, 0.0);
-      float spec = hair * (0.20 + 0.60 * L * L);
-      spec += t * t * t * (0.035 + 0.16 * up * up);
+      float spec = hair * (0.11 + 0.36 * L * L);
+      spec += t * t * t * (0.022 + 0.09 * up * up);
       float sheen = clamp(1.0 - (localY + halfH) / (halfH * 1.55), 0.0, 1.0);
-      spec += 0.06 * sheen * sheen;
+      spec += 0.04 * sheen * sheen;
       col += vec3(spec);
-      col -= 0.055 * t * t * max(-L, 0.0);
+      col -= 0.05 * t * t * max(-L, 0.0);
 
       col = clamp(col, 0.0, 1.0);
       return vec4(col * cov, cov);
@@ -789,41 +894,29 @@
       vec2 p = vec2(gl_FragCoord.x / uRes.x * uCss.x,
                     (1.0 - gl_FragCoord.y / uRes.y) * uCss.y);
 
-      vec2 cP = uPill.xy;
-      vec2 bP = uPill.zw;
-      vec2 cC = uPlay.xy;
-      float R = uPlay.z;
-
-      bool nearPill = abs(p.x - cP.x) < bP.x + 48.0 && abs(p.y - cP.y) < bP.y + 48.0;
-      bool nearPlay = length(p - cC) < R + 48.0;
-      if (!nearPill && !nearPlay) { gl_FragColor = vec4(0.0); return; }
-
       vec4 acc = vec4(0.0);
       float shadowA = 0.0;
 
-      if (nearPill) {
-        vec2 n;
-        float sd = sdRoundBox(p - cP, bP, bP.y, n);
-        vec2 nTmp;
-        float sdS = sdRoundBox(p - cP - vec2(0.0, 7.0), bP, bP.y, nTmp);
-        float x = max(sdS + 3.0, 0.0);
-        shadowA = max(shadowA, 0.23 * exp(-x * x / 95.0) + 0.09 * exp(-x * x / 480.0));
-        vec4 g = glassPart(p, sd, n, bP.y * 0.78, bP.y * 1.20, 2.0, 1.7, 0.84,
-                           p.y - cP.y, bP.y, p.x - cP.x);
-        acc = g;
-      }
-
-      if (nearPlay) {
-        vec2 dv = p - cC;
-        float dl = length(dv);
-        float sd = dl - R;
-        vec2 n = dv / max(dl, 1e-3);
-        float sdS = length(p - cC - vec2(0.0, 7.0)) - R;
-        float x = max(sdS + 3.0, 0.0);
-        shadowA = max(shadowA, 0.23 * exp(-x * x / 95.0) + 0.09 * exp(-x * x / 480.0));
-        vec4 g = glassPart(p, sd, n, R * 0.86, R * 1.05, 1.3, 1.6, 0.83,
-                           dv.y, R, dv.x);
-        acc = acc + g * (1.0 - acc.a);
+      // Every control (timeline pill, play, repeat and the top-bar chips) is
+      // one rounded box in uShape and goes through the same glass.
+      for (int i = 0; i < MAX_SHAPES; i++) {
+        if (i < uShapeN) {
+          vec4 sh = uShape[i];
+          vec2 bP = sh.zw;
+          vec2 rel = p - sh.xy;
+          if (abs(rel.x) < bP.x + 64.0 && abs(rel.y) < bP.y + 64.0) {
+            float m = min(bP.x, bP.y);
+            vec2 n;
+            float sd = sdRoundBox(rel, bP, m, n);
+            vec2 nTmp;
+            float sdS = sdRoundBox(rel - vec2(0.0, 7.0), bP, m, nTmp);
+            float x = max(sdS + 3.0, 0.0);
+            shadowA = max(shadowA, 0.23 * exp(-x * x / 95.0) + 0.09 * exp(-x * x / 480.0));
+            vec4 g = glassPart(p, sd, n, m * 0.80, m * 1.18, 1.45, 1.7, 0.84,
+                               rel.y, bP.y, rel.x);
+            acc = acc + g * (1.0 - acc.a);
+          }
+        }
       }
 
       float cov = clamp(acc.a, 0.0, 1.0);
@@ -911,9 +1004,12 @@
     }
 
     const U = {};
-    ['uRes', 'uCss', 'uVideoRect', 'uPill', 'uPlay', 'uLight', 'uPulse', 'uTime'].forEach((name) => {
+    ['uRes', 'uCss', 'uVideoRect', 'uPlay', 'uLight', 'uPulse', 'uTime', 'uShapeN'].forEach((name) => {
       U[name] = gl.getUniformLocation(prog, name);
     });
+    U.uShape = gl.getUniformLocation(prog, 'uShape[0]');
+    const shapeBuf = new Float32Array(8 * 4);
+    const glassEls = [pill, playBtn, repeatBtn, homeBtn, brandChip, fsBtn];
 
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
@@ -1004,11 +1100,27 @@
         else pulse = p;
       }
 
+      let shapeN = 0;
+      for (let i = 0; i < glassEls.length && shapeN < 8; i++) {
+        const el = glassEls[i];
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        const o = shapeN * 4;
+        shapeBuf[o] = r.left + r.width * 0.5;
+        shapeBuf[o + 1] = r.top + r.height * 0.5;
+        shapeBuf[o + 2] = r.width * 0.5;
+        shapeBuf[o + 3] = r.height * 0.5;
+        shapeN++;
+      }
+      if (!shapeN) return;
+
       gl.useProgram(prog);
       gl.uniform2f(U.uRes, canvas.width, canvas.height);
       gl.uniform2f(U.uCss, cw, ch);
       gl.uniform4f(U.uVideoRect, rx, ry, rw, rh);
-      gl.uniform4f(U.uPill, pr.left + pr.width * 0.5, pr.top + pr.height * 0.5, pr.width * 0.5, pr.height * 0.5);
+      gl.uniform4fv(U.uShape, shapeBuf);
+      gl.uniform1i(U.uShapeN, shapeN);
       gl.uniform4f(U.uPlay, br.left + br.width * 0.5, br.top + br.height * 0.5, Math.min(br.width, br.height) * 0.5, 0);
       gl.uniform2f(U.uLight, lightX, lightY);
       gl.uniform1f(U.uPulse, pulse);
@@ -1032,6 +1144,7 @@
     lastTick = now;
 
     if (!isSeeking && isPlaying()) updateTimeline();
+    if (body.classList.contains('view-home')) updateNotch();
 
     if (glass && inPlayerView() && !document.hidden && body.classList.contains('ready') && !body.classList.contains('idle')) {
       glass.render(now, dt);
@@ -1046,7 +1159,7 @@
     host.listen((msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'cmd') {
-        if (!inPlayerView()) return;
+        if (!hasMedia()) return;
         switch (msg.name) {
           case 'toggle': togglePlay(); break;
           case 'play': if (!isPlaying()) togglePlay(); break;
@@ -1063,10 +1176,11 @@
       }
     });
     sendState();
-    setInterval(() => { if (inPlayerView() && isPlaying()) sendState(); }, 500);
+    setInterval(() => { if (hasMedia() && isPlaying()) sendState(); }, 500);
   }
 
   syncPlaying();
+  applyRepeat();
   updateTimeline(true);
   initHost();
 

@@ -11,6 +11,7 @@
   --pill-h: 60px;
   --pill-w: clamp(340px, 62vw, 720px);
   --play: 68px;
+  --repeat: 46px;
   --gap: 8px;
   --dock-bottom: clamp(26px, 5.4vh, 54px);
 }
@@ -141,14 +142,15 @@ body.idle .top-actions { pointer-events: none; }
 .top-left > *,
 .top-actions { pointer-events: auto; }
 
+/* In WebGL mode the shader draws the glass for the chips too, the same way
+   it does for the timeline pill, the play button and the repeat button, so
+   the DOM chip itself stays clear. body.no-gl restores the CSS fallback. */
 .glass-chip {
   color: var(--ink);
-  background: rgba(12, 14, 20, .42);
-  border: 1px solid rgba(255, 255, 255, .14);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .22), inset 0 1px 0 rgba(255, 255, 255, .12);
-  -webkit-backdrop-filter: blur(18px) saturate(1.2);
-  backdrop-filter: blur(18px) saturate(1.2);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, .4);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .45);
 }
 
 .brand {
@@ -216,10 +218,7 @@ body.idle .top-actions { pointer-events: none; }
   transition: background .2s ease, border-color .2s ease, transform .2s var(--ease);
 }
 
-.chip:hover {
-  background: rgba(28, 32, 42, .62);
-  border-color: rgba(255, 255, 255, .27);
-}
+.chip:hover { color: #fff; }
 
 .chip:active { transform: scale(.97); }
 
@@ -228,7 +227,10 @@ body.idle .top-actions { pointer-events: none; }
   flex: none;
   width: 16px;
   height: 16px;
+  transition: transform .2s var(--ease);
 }
+
+.chip:hover svg { transform: scale(1.07); }
 
 .chip.icon-only {
   width: 38px;
@@ -438,6 +440,43 @@ body.seeking .seek-knob {
 body.playing .icon-play { opacity: 0; transform: scale(.45); }
 body.playing .icon-pause { opacity: 1; transform: none; }
 
+/* ---- Round repeat button, to the left of the pill --------------------- */
+
+.repeat-btn {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--repeat);
+  height: var(--repeat);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgba(255, 255, 255, .64);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color .18s ease, transform .22s var(--ease);
+  will-change: transform;
+}
+
+.repeat-btn:hover { color: rgba(255, 255, 255, .94); transform: scale(1.05); }
+.repeat-btn:active { transform: scale(.95); }
+.repeat-btn.is-on { color: #fff; }
+.repeat-btn:focus-visible { outline: 2px solid rgba(255, 255, 255, .9); outline-offset: 3px; }
+
+.repeat-btn svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .55));
+}
+
+.repeat-btn .rp-one { display: none; }
+.repeat-btn.is-on .rp { display: none; }
+.repeat-btn.is-on .rp-one { display: block; }
+
 /* ---- Drop hint and toast ---------------------------------------------- */
 
 .drop-hint {
@@ -506,7 +545,8 @@ body.dragging .drop-hint {
 body.no-gl #glass { display: none; }
 
 body.no-gl .pill,
-body.no-gl .play {
+body.no-gl .play,
+body.no-gl .repeat-btn {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, .17) 0%, rgba(255, 255, 255, .07) 34%, rgba(255, 255, 255, .03) 62%, rgba(255, 255, 255, .08) 100%),
     rgba(12, 14, 20, .36);
@@ -520,12 +560,21 @@ body.no-gl .play {
   backdrop-filter: blur(18px) saturate(1.15);
 }
 
+body.no-gl .glass-chip {
+  background: rgba(12, 14, 20, .42);
+  border: 1px solid rgba(255, 255, 255, .14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .22), inset 0 1px 0 rgba(255, 255, 255, .12);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  backdrop-filter: blur(18px) saturate(1.2);
+}
+
 /* ---- Responsive ------------------------------------------------------- */
 
 @media (max-width: 720px) {
   :root {
     --pill-h: 56px;
     --play: 60px;
+    --repeat: 40px;
     --dock-bottom: 22px;
   }
 
