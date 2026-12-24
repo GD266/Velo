@@ -56,6 +56,7 @@ Inside the app the page loads as `https://velo.local/index.html` (virtual host m
 
 ## Conventions / gotchas
 
+- Do not read `.png` or other image files; stick to code and text files only.
 - C++20, `/MT` static CRT, Unicode (`/DUNICODE /D_UNICODE`), `/utf-8`.
 - UI language follows the system language (English / Russian); `say(en, ru)` helper everywhere.
 - `.bat` and `.rc` files use CRLF (`.gitattributes`); everything else is `text=auto`.
@@ -63,6 +64,41 @@ Inside the app the page loads as `https://velo.local/index.html` (virtual host m
 - `player.cpp` loads `WebView2Loader.dll` from the exe directory first, then the system path — keep the loader beside `Velo.exe`.
 - `findPlayerDir()` looks for `player\index.html` next to the exe, one level up, or the cwd — keep `player/` beside the exe when running from `build/`.
 - Verification = build then run. There is no test suite to run; `--demo` and `--trace` are the built-in exercise/demo modes.
+
+## Frontend design system (`player/`)
+
+The web player is a single-material glass interface. Do not add gradients, drop shadows, glossy buttons, or generic "modern" UI patterns. Every control is drawn by the WebGL liquid-glass shader (`app.js` `FRAG_SRC`) over the video frame; CSS only handles layout, typography, and the `no-gl` fallback.
+
+**Tokens** (`styles.css :root`):
+- Surfaces: `--surface` (#05060a), `--surface-2`, `--surface-3` — dark, slightly warm, never flat black.
+- Ink: `--ink` (#fff), `--ink-soft`, `--ink-muted`, `--ink-faint` — text hierarchy.
+- Accent: `--accent` (#7aa2ff) — single deliberate blue, used only for active/selected state. Never neon.
+- Glass borders: `--glass-border`, `--glass-border-strong`, `--glass-fill` — thin, low-contrast hairlines.
+- Shadows: `--shadow-ambient`, `--shadow-deep` — ambient only, never colored.
+- Motion: `--ease-out` (cubic-bezier .16,1,.3,1) for UI; `--ease-in-out` for on-screen movement; `--ease-spring` for springy press feedback. All transitions under 300ms except rare entrances.
+
+**Component rules:**
+- Buttons: `transform: scale(0.965)` on `:active` for instant press feedback. No `scale(0)` entry animations.
+- Easing: `ease-out` for all UI interactions (starts fast, feels responsive). Never `ease-in` on UI.
+- Touch targets: `--touch` (44px) minimum on every pressable control.
+- Layout shift: thumbnails reserve their 16:9 box with `aspect-ratio` + `contain: content`; explicit dimensions everywhere; no content that jumps on load.
+- Reduced motion: `@media (prefers-reduced-motion: reduce)` zeroes all durations.
+- Hover states: gated behind `@media (hover: hover) and (pointer: fine)` so touch devices don't get stuck hover.
+
+**Glass shader (`app.js` FRAG_SRC):**
+- Thin refraction, subtle chromatic split (R/G/B offsets 0.85 / 1.0 / 1.08), 5-tap disk blur.
+- Hairline rim highlight, inner glow, top sheen, faint iridescent film following the pointer light.
+- Click ripple (`pulseWave`) from the play button center.
+- Fades out when idle; CSS `no-gl` fallback uses `backdrop-filter: blur(20px)` with thin borders.
+
+**Home/library (`home.css`):**
+- Windows 11 Media Player-inspired UI: mica-like dark surfaces, 14px card corners, section headers with "See all" links, filter chips + sort dropdown in Videos view
+- Sidebar with 4 top-level tabs: Library (jump back in hero, recently added, folder cards), Videos (all videos grid), Folders (folder tree), Playlists (empty state stub)
+- Video cards: 16:9 reserved thumb with play hint on hover, duration badge, remove button on hover, card lift on hover
+- Featured hero with continue-watching CTA and play button overlay
+- Notch mini-player at bottom when library is open and video is playing
+- No images except `logo.png` (brand mark) and `icon.png` (favicon); thumbnails are generated from video frames via canvas
+
 
 ## Auto-sync
 

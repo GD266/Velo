@@ -19,28 +19,34 @@
       </div>
 
       <nav class="home-nav" aria-label="Library">
-        <button class="nav-item is-active" type="button" data-view="home" title="Home">
+        <button class="nav-item is-active" type="button" data-view="home" title="Library">
           <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 10.4 12 4l8 6.4V19a1.6 1.6 0 0 1-1.6 1.6h-4.1v-5.4H9.7v5.4H5.6A1.6 1.6 0 0 1 4 19v-8.6z"
-                  fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
           </svg>
-          <span>Home</span>
+          <span>Library</span>
         </button>
-        <button class="nav-item" type="button" data-view="library" title="Video library">
+        <button class="nav-item" type="button" data-view="videos" title="All videos">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="3.2" y="5" width="17.6" height="14" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/>
             <path d="M8 5v14M16 5v14M3.2 9.5H8M3.2 14.5H8M16 9.5h4.8M16 14.5h4.8"
                   fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
           </svg>
-          <span>Video library</span>
-          <span class="nav-count" id="libraryCount"></span>
+          <span>Videos</span>
+        </button>
+        <button class="nav-item" type="button" data-view="folders" title="Folders">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3.5 7.6A2.1 2.1 0 0 1 5.6 5.5h3.3l1.9 2.1h7.6a2.1 2.1 0 0 1 2.1 2.1v6.8a2.1 2.1 0 0 1-2.1 2.1H5.6a2.1 2.1 0 0 1-2.1-2.1V7.6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M12 11.3v5.2M9.4 13.9h5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <span>Folders</span>
+        </button>
+        <button class="nav-item" type="button" data-view="playlists" title="Playlists">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 3h14v2H5zM5 9h14v2H5zM5 15h14v2H5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Playlists</span>
         </button>
       </nav>
-
-      <div class="side-folders-wrap" id="sideFoldersWrap" hidden>
-        <div class="side-label">Folders</div>
-        <div class="side-folders" id="sideFolders"></div>
-      </div>
 
       <div class="home-side-foot">
         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -49,7 +55,7 @@
           <path d="m9 12 2.1 2.1L15 10.3" fill="none" stroke="currentColor" stroke-width="1.7"
                 stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        <span>Your videos stay on this PC</span>
+        <span class="home-side-foot-text">Your videos stay on this PC. Nothing is uploaded.</span>
       </div>
     </aside>
 
@@ -62,6 +68,7 @@
           </svg>
           <input id="librarySearch" type="search" placeholder="Search your library" autocomplete="off"
                  spellcheck="false" aria-label="Search your library">
+          <kbd class="search-kbd" aria-hidden="true">/</kbd>
           <button class="search-clear" id="searchClear" type="button" aria-label="Clear search" hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
@@ -112,6 +119,7 @@
 
     <!-- The glass itself: refracts the video behind the pill and the play button. -->
     <canvas id="glass" class="glass-canvas" aria-hidden="true"></canvas>
+    <div class="stage-loader" aria-hidden="true"><span class="spinner"></span></div>
 
     <div class="ui-layer" id="ui">
       <header class="topbar">
@@ -181,6 +189,20 @@
             <rect x="13.7" y="4.5" width="4.3" height="15" rx="2.15"/>
           </svg>
         </button>
+        <button class="mute-btn" id="muteBtn" type="button" aria-label="Mute" aria-pressed="false" title="Mute (M)">
+          <svg class="mv-on" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4.2 9.4h3.1l4.4-3.6a.9.9 0 0 1 1.5.7v11a.9.9 0 0 1-1.5.7l-4.4-3.6H4.2a1 1 0 0 1-1-1v-4.2a1 1 0 0 1 1-1z"
+                  fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M16.2 9.1a4.2 4.2 0 0 1 0 5.8M18.8 6.6a7.7 7.7 0 0 1 0 10.8"
+                  fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <svg class="mv-off" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4.2 9.4h3.1l4.4-3.6a.9.9 0 0 1 1.5.7v11a.9.9 0 0 1-1.5.7l-4.4-3.6H4.2a1 1 0 0 1-1-1v-4.2a1 1 0 0 1 1-1z"
+                  fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="m16.4 9.5 4.8 5M21.2 9.5l-4.8 5"
+                  fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </button>
       </div>
 
       <div class="drop-hint" id="dropHint">Drop video to play</div>
@@ -190,8 +212,11 @@
   <div class="notch" id="notch" hidden>
     <div class="notch-row">
       <button class="notch-open" id="notchOpen" type="button" title="Back to the video">
-        <span class="notch-dot" aria-hidden="true"></span>
-        <span class="notch-title" id="notchTitle"></span>
+        <span class="notch-thumb" id="notchThumb" aria-hidden="true"></span>
+        <span class="notch-text">
+          <span class="notch-title" id="notchTitle"></span>
+          <span class="notch-sub">Now playing</span>
+        </span>
         <span class="notch-time" id="notchTime">0:00 / 0:00</span>
       </button>
       <button class="notch-play" id="notchPlay" type="button" aria-label="Play" title="Play">
@@ -223,3 +248,5 @@
   <script src="app.js"></script>
 </body>
 </html>
+
+

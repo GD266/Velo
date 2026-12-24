@@ -25,12 +25,14 @@
   const mediaName = $('#mediaName');
   const homeBtn = $('#homeBtn');
   const repeatBtn = $('#repeatBtn');
+  const muteBtn = $('#muteBtn');
   const brandChip = $('.brand');
   const notch = $('#notch');
   const notchOpen = $('#notchOpen');
   const notchTitle = $('#notchTitle');
   const notchTime = $('#notchTime');
   const notchPlay = $('#notchPlay');
+  const notchThumb = $('#notchThumb');
   const notchSeekInput = $('#notchSeekInput');
   const notchFill = $('#notchFill');
   const notchKnob = $('#notchKnob');
@@ -122,22 +124,76 @@
 
   let thumbSrc = '';
   let thumbData = '';
+  let notchThumbSrc = '';
+  let thumbFrameCb = 0;
+  let thumbTimer = 0;
 
   function captureThumbnail() {
     if (!video.videoWidth || !video.videoHeight) return '';
-    const c = document.createElement('canvas');
-    const s = Math.min(480, video.videoWidth);
-    c.width = s;
-    c.height = Math.max(1, Math.round(s * video.videoHeight / video.videoWidth));
-    const ctx = c.getContext('2d');
-    ctx.drawImage(video, 0, 0, s, c.height);
-    return c.toDataURL('image/jpeg', 0.5);
+    try {
+      const c = document.createElement('canvas');
+      const s = Math.min(480, video.videoWidth);
+      c.width = s;
+      c.height = Math.max(1, Math.round(s * video.videoHeight / video.videoWidth));
+      const ctx = c.getContext('2d');
+      if (!ctx) return '';
+      ctx.drawImage(video, 0, 0, s, c.height);
+      return c.toDataURL('image/jpeg', 0.5);
+    } catch (err) {
+      return '';
+    }
   }
 
-  function refreshThumbnail() {
-    if (!video.currentSrc || video.currentSrc === thumbSrc) return;
-    thumbSrc = video.currentSrc;
-    thumbData = captureThumbnail() || '';
+  // Grab a decoded frame as soon as one is actually presented. Drawing at
+  // loadedmetadata usually captures the first (often black) frame.
+  function requestThumbnailFrame() {
+    if (!video.currentSrc) return;
+    if (thumbFrameCb && typeof video.cancelVideoFrameCallback === 'function') {
+      try { video.cancelVideoFrameCallback(thumbFrameCb); } catch (err) { /* ignore */ }
+      thumbFrameCb = 0;
+    }
+    clearTimeout(thumbTimer);
+    const take = () => {
+      thumbFrameCb = 0;
+      thumbTimer = 0;
+      if (!video.currentSrc) return;
+      const data = captureThumbnail();
+      if (!data) return;
+      const changed = thumbData !== data;
+      thumbSrc = video.currentSrc;
+      thumbData = data;
+      if (changed) {
+        updateNotch();
+        sendState();
+      }
+    };
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      thumbFrameCb = video.requestVideoFrameCallback(() => take());
+    } else {
+      thumbTimer = setTimeout(take, 120);
+    }
+  }
+
+  function refreshThumbnail(force = false) {
+    if (!video.currentSrc) return;
+    if (!force && video.currentSrc === thumbSrc) return;
+    requestThumbnailFrame();
+  }
+
+  function clearThumbnail() {
+    clearTimeout(thumbTimer);
+    thumbTimer = 0;
+    if (thumbFrameCb && typeof video.cancelVideoFrameCallback === 'function') {
+      try { video.cancelVideoFrameCallback(thumbFrameCb); } catch (err) { /* ignore */ }
+    }
+    thumbFrameCb = 0;
+    thumbSrc = '';
+    thumbData = '';
+    notchThumbSrc = '';
+    if (notchThumb) {
+      notchThumb.style.backgroundImage = '';
+      notchThumb.hidden = true;
+    }
   }
 
   function sendState() {
@@ -237,7 +293,7 @@
     if (isNotchSeeking) finishNotchSeek();
   });
 
-  // ---- now-playing notch (the timeline that hangs from the top in the library) ----
+  // ---- now-playing bar (the transport that floats at the bottom of the library) ----
 
   function paintNotch(ratio, time, dur) {
     if (!notch) return;
@@ -255,6 +311,14 @@
     body.classList.toggle('has-notch', show);
     if (!show) return;
     setText(notchTitle, (mediaName.textContent || 'Video').trim() || 'Video');
+    if (notchThumb) {
+      const hasThumb = !!thumbData;
+      notchThumb.hidden = !hasThumb;
+      if (hasThumb && notchThumbSrc !== thumbData) {
+        notchThumbSrc = thumbData;
+        notchThumb.style.backgroundImage = `url("${thumbData}")`;
+      }
+    }
     const playing = isPlaying();
     notch.classList.toggle('is-playing', playing);
     notchPlay.setAttribute('aria-label', playing ? 'Pause' : 'Play');
@@ -334,6 +398,9 @@
     repeatBtn.setAttribute('aria-pressed', repeatOne ? 'true' : 'false');
     repeatBtn.setAttribute('aria-label', repeatOne ? 'Repeat one: on' : 'Repeat: off');
     repeatBtn.title = repeatOne ? 'Repeat one: on (R)' : 'Repeat: off (R)';
+    // When repeat turns on the video will loop; force a fresh thumbnail so the
+    // compact pill shows the current frame instead of a stale or missing one.
+    if (repeatOne && hasMedia()) refreshThumbnail(true);
   }
 
   function toggleRepeat() {
@@ -389,13 +456,26 @@
 
   function toggleMute() {
     video.muted = !video.muted;
+    syncMute();
     showToast(video.muted ? 'Muted' : 'Sound on');
     bumpActivity();
   }
 
+  function syncMute() {
+    const muted = !!video.muted || video.volume === 0;
+    body.classList.toggle('muted', muted);
+    if (!muteBtn) return;
+    muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    muteBtn.setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
+    muteBtn.title = muted ? 'Unmute (M)' : 'Mute (M)';
+  }
+
+  if (muteBtn) muteBtn.addEventListener('click', toggleMute);
+
   // ---- video events -------------------------------------------------------
 
   video.addEventListener('loadedmetadata', () => {
+    refreshThumbnail(true);
     updateTimeline(true);
     sendState();
   });
@@ -434,7 +514,7 @@
 
   video.addEventListener('playing', () => {
     markReady();
-    refreshThumbnail();
+    refreshThumbnail(true);
     syncPlaying();
     bumpActivity();
     sendState();
@@ -454,6 +534,10 @@
     sendState();
   });
 
+  video.addEventListener('seeked', () => {
+    refreshThumbnail(true);
+  });
+
   video.addEventListener('timeupdate', () => {
     if (!isSeeking) updateTimeline();
     sendState();
@@ -464,7 +548,10 @@
     sendState();
   });
 
-  video.addEventListener('volumechange', sendState);
+  video.addEventListener('volumechange', () => {
+    syncMute();
+    sendState();
+  });
 
   video.addEventListener('error', () => {
     if (!video.getAttribute('src')) return;
@@ -494,6 +581,7 @@
       showToast('That file is not a video');
       return;
     }
+    clearThumbnail();
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = URL.createObjectURL(file);
     const rawName = displayName || file.name || 'Video';
@@ -526,7 +614,7 @@
       applyFullscreenUi(false);
     }
     // Like a mini player: the library opens while the video carries on
-    // playing, and the notch at the top holds its timeline.
+    // playing, and the floating bar at the bottom holds its transport.
     clearIdle();
     body.classList.remove('view-player');
     body.classList.add('view-home');
@@ -727,7 +815,7 @@
       if (inPlayerView() && isPlaying() && !isSeeking && !hoveringDock && !body.classList.contains('dragging') && !document.hidden) {
         body.classList.add('idle');
       }
-    }, 2800);
+    }, 2500);
   }
 
   dock.addEventListener('pointerenter', () => {
@@ -828,16 +916,17 @@
       return l + min(max(q.x, q.y), 0.0) - r;
     }
 
-    // Refract + chromatic split + a small round blur, all read from the video.
+    // Refract + chromatic split + disk blur, all read from the video.
+    // Kept subtle so the glass feels like a thin pane, not a heavy lens.
     vec3 refraction(vec2 at, vec2 off, float radius) {
-      vec2 oR = off * 0.90;
+      vec2 oR = off * 0.85;
       vec2 oG = off;
-      vec2 oB = off * 1.11;
+      vec2 oB = off * 1.08;
       vec3 acc = vec3(grab(at + oR).r, grab(at + oG).g, grab(at + oB).b);
       float w = 1.0;
-      for (int i = 0; i < 6; i++) {
-        float a = float(i) * 2.39996 + 0.7;
-        float k = sqrt((float(i) + 0.5) / 6.0);
+      for (int i = 0; i < 5; i++) {
+        float a = float(i) * 2.51327 + 0.5;
+        float k = sqrt((float(i) + 0.5) / 5.0);
         vec2 d = radius * k * vec2(cos(a), sin(a));
         acc += vec3(grab(at + d + oR).r, grab(at + d + oG).g, grab(at + d + oB).b);
         w += 1.0;
@@ -847,9 +936,9 @@
 
     float pulseWave(vec2 p) {
       if (uPulse < 0.0) return 0.0;
-      float pr = uPulse * 190.0;
+      float pr = uPulse * 170.0;
       float d = length(p - uPlay.xy);
-      return exp(-sq((d - pr) / 20.0)) * (1.0 - uPulse);
+      return exp(-sq((d - pr) / 18.0)) * (1.0 - uPulse);
     }
 
     vec4 glassPart(vec2 p, float sd, vec2 n, float edgeW, float maxRefr,
@@ -863,28 +952,27 @@
       float wave = pulseWave(p);
       vec2 fromPlay = p - uPlay.xy;
       vec2 dir = fromPlay / max(length(fromPlay), 1e-3);
-      vec2 off = -n * lens(t) * maxRefr + dir * wave * 9.0;
+      vec2 off = -n * lens(t) * maxRefr * 0.85 + dir * wave * 7.0;
 
       float r = frostBase + frostEdge * t * t * t;
       vec3 col = refraction(p, off, r);
-      col = col * dim + 0.015;
-      col += vec3(wave * 0.14);
+      col = col * dim + 0.012;
+      col += vec3(wave * 0.10);
 
       vec2 nd = dot(n, n) > 1e-6 ? n : vec2(0.0, -1.0);
       float L = dot(nd, uLight);
-      float filmMix = 0.10 * pow(t, 4.0);
-      col = mix(col, film(atan(nd.y, nd.x) / TAU + stripX * 0.0014 + uTime * 0.022), filmMix);
+      float filmMix = 0.08 * pow(t, 4.0);
+      col = mix(col, film(atan(nd.y, nd.x) / TAU + stripX * 0.0012 + uTime * 0.018), filmMix);
 
       // the rim: a hairline highlight, a soft inner glow and a top sheen.
-      // Kept low so the border reads as liquid glass instead of a white ring.
-      float hair = clamp(1.0 - abs(sd + 1.15) / 1.35, 0.0, 1.0);
+      float hair = clamp(1.0 - abs(sd + 1.0) / 1.25, 0.0, 1.0);
       float up = max(L, 0.0);
-      float spec = hair * (0.11 + 0.36 * L * L);
-      spec += t * t * t * (0.022 + 0.09 * up * up);
-      float sheen = clamp(1.0 - (localY + halfH) / (halfH * 1.55), 0.0, 1.0);
-      spec += 0.04 * sheen * sheen;
+      float spec = hair * (0.09 + 0.30 * L * L);
+      spec += t * t * t * (0.018 + 0.07 * up * up);
+      float sheen = clamp(1.0 - (localY + halfH) / (halfH * 1.5), 0.0, 1.0);
+      spec += 0.035 * sheen * sheen;
       col += vec3(spec);
-      col -= 0.05 * t * t * max(-L, 0.0);
+      col -= 0.04 * t * t * max(-L, 0.0);
 
       col = clamp(col, 0.0, 1.0);
       return vec4(col * cov, cov);
@@ -911,8 +999,8 @@
             vec2 nTmp;
             float sdS = sdRoundBox(rel - vec2(0.0, 7.0), bP, m, nTmp);
             float x = max(sdS + 3.0, 0.0);
-            shadowA = max(shadowA, 0.23 * exp(-x * x / 95.0) + 0.09 * exp(-x * x / 480.0));
-            vec4 g = glassPart(p, sd, n, m * 0.80, m * 1.18, 1.45, 1.7, 0.84,
+            shadowA = max(shadowA, 0.20 * exp(-x * x / 95.0) + 0.08 * exp(-x * x / 480.0));
+            vec4 g = glassPart(p, sd, n, m * 0.80, m * 1.10, 1.35, 1.55, 0.82,
                                rel.y, bP.y, rel.x);
             acc = acc + g * (1.0 - acc.a);
           }
@@ -1009,7 +1097,7 @@
     });
     U.uShape = gl.getUniformLocation(prog, 'uShape[0]');
     const shapeBuf = new Float32Array(8 * 4);
-    const glassEls = [pill, playBtn, repeatBtn, homeBtn, brandChip, fsBtn];
+    const glassEls = [pill, playBtn, muteBtn, repeatBtn, homeBtn, brandChip, fsBtn];
 
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
@@ -1180,6 +1268,7 @@
   }
 
   syncPlaying();
+  syncMute();
   applyRepeat();
   updateTimeline(true);
   initHost();

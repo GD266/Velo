@@ -41,8 +41,8 @@
     videos: [],
     dismissed: new Set(),    // ids removed from a folder that the folder has not brought back
     sessionFiles: new Map(), // id -> File for picks that have no persistable handle
-    view: 'home',            // 'home' | 'library'
-    libraryTab: 'videos',    // 'videos' | 'folders'
+    view: 'home',            // 'home' | 'videos' | 'folders' | 'playlists'
+    libraryTab: 'videos',    // 'videos' | 'folders' — kept for backwards compat within Videos view
     folderFilter: 'all',
     folderPath: '',          // sub-folder inside folderFilter, e.g. 'PHONK/2024'
     collapsed: new Set(),    // root folders folded in Video folders view
@@ -1177,10 +1177,26 @@
     remove.addEventListener('keydown', (e) => e.stopPropagation());
     thumb.append(remove);
 
-    card.append(thumb);
+    const body = h('div', 'card-body');
+    card.append(thumb, body);
+
     const title = h('div', 'card-title', stripExt(item.name));
     title.title = stripExt(item.name);
-    card.append(title);
+    body.append(title);
+
+    const metaParts = [];
+    const ext = (String(item.name || '').match(/\.([^.]+)$/) || [])[1];
+    if (item.folderName) metaParts.push(item.folderName);
+    else metaParts.push(ext ? ext.toUpperCase() : 'Video');
+    const cardDate = formatDate(item.mtime || item.addedAt);
+    if (cardDate) metaParts.push(cardDate);
+    const meta = h('div', 'card-meta');
+    meta.title = metaParts.join(' · ');
+    for (let i = 0; i < metaParts.length; i++) {
+      if (i) meta.append(h('span', 'card-meta-sep', '·'));
+      meta.append(document.createTextNode(metaParts[i]));
+    }
+    body.append(meta);
 
     card.addEventListener('click', () => playItem(item));
     card.addEventListener('keydown', (e) => {
@@ -1191,6 +1207,41 @@
       }
     });
     return card;
+  }
+
+  function buildHero(item) {
+    const hero = h('div', 'resume-hero');
+    hero.tabIndex = 0;
+    hero.setAttribute('role', 'button');
+    hero.setAttribute('aria-label', `Continue watching ${stripExt(item.name)}`);
+    const bg = h('div', 'hero-bg');
+    if (item.thumb) {
+      bg.style.backgroundImage = `url("${item.thumb}")`;
+    } else {
+      bg.classList.add('is-empty');
+    }
+    hero.append(bg, h('div', 'hero-shade'));
+    const body = h('div', 'hero-body');
+    body.append(h('div', 'hero-title', stripExt(item.name)));
+    const bits = ['Continue watching'];
+    if (item.duration > 0) bits.push(fmtTime(item.duration));
+    if (item.folderName) bits.push(item.folderName);
+    const date = formatDate(item.mtime || item.addedAt);
+    if (date) bits.push(date);
+    if (bits.length) body.append(h('div', 'hero-meta', bits.join(' · ')));
+    const cta = h('span', 'hero-cta');
+    cta.innerHTML = ICONS.play;
+    cta.append(document.createTextNode('Play'));
+    body.append(cta);
+    hero.append(body);
+    hero.addEventListener('click', () => playItem(item));
+    hero.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        playItem(item);
+      }
+    });
+    return hero;
   }
 
   function buildGrid(list) {
@@ -1317,8 +1368,35 @@
 
   function showAllVideos() {
     clearSearch();
-    state.view = 'library';
+    state.view = 'videos';
     state.libraryTab = 'videos';
+    state.folderFilter = 'all';
+    state.folderPath = '';
+    scrollHomeTop();
+    queueRender();
+  }
+
+  function showHome() {
+    clearSearch();
+    state.view = 'home';
+    state.folderFilter = 'all';
+    state.folderPath = '';
+    scrollHomeTop();
+    queueRender();
+  }
+
+  function showFolders() {
+    clearSearch();
+    state.view = 'folders';
+    state.folderFilter = 'all';
+    state.folderPath = '';
+    scrollHomeTop();
+    queueRender();
+  }
+
+  function showPlaylists() {
+    clearSearch();
+    state.view = 'playlists';
     state.folderFilter = 'all';
     state.folderPath = '';
     scrollHomeTop();
@@ -1329,7 +1407,7 @@
     const folder = state.folders.find((f) => f.id === folderId);
     if (!folder) return;
     clearSearch();
-    state.view = 'library';
+    state.view = 'videos';
     state.libraryTab = 'videos';
     state.folderFilter = folderId;
     state.folderPath = normalizeRel(path);
@@ -1368,7 +1446,7 @@
       const label = node.name;
       const row = h('div', 'side-folder-row');
       row.style.setProperty('--depth', String(depth));
-      const exact = state.view === 'library' && state.folderFilter === folder.id && state.folderPath === node.path;
+      const exact = state.view === 'videos' && state.folderFilter === folder.id && state.folderPath === node.path;
       const current = state.folderFilter === folder.id ? state.folderPath : null;
       const ancestor = current !== null && !exact && (node.path === '' ? current !== '' : current.startsWith(node.path + '/'));
       if (exact) row.classList.add('is-active');
@@ -1453,27 +1531,40 @@
     const recent = state.videos
       .filter((v) => v.lastPlayed > 0)
       .sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0))
-      .slice(0, 5);
+      .slice(0, 6);
 
+    let heroId = null;
     if (recent.length) {
+      heroId = recent[0].id;
       const sec = h('section', 'home-section');
-      sec.append(sectionHead('Jump back in'));
-      sec.append(buildGrid(recent));
+      sec.append(sectionHead(
+        'Jump back in',
+        state.videos.length > 1 ? `${state.videos.length} in your library` : '',
+        state.videos.length > 1 ? `Open all videos` : '',
+        () => { showAllVideos(); }
+      ));
+      sec.append(buildHero(recent[0]));
+      if (recent.length > 1) sec.append(buildGrid(recent.slice(1, 5)));
       root.append(sec);
     }
 
-    const added = [...state.videos].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 10);
-    const addedSec = h('section', 'home-section');
-    addedSec.append(sectionHead(
-      'Recently added',
-      state.videos.length > added.length ? `${state.videos.length} in your library` : '',
-      state.videos.length > added.length ? `See all ${state.videos.length}` : 'Open library',
-      () => {
-        showAllVideos();
-      }
-    ));
-    addedSec.append(buildGrid(added));
-    root.append(addedSec);
+    const added = [...state.videos]
+      .filter((v) => v.id !== heroId)
+      .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))
+      .slice(0, 10);
+    if (added.length) {
+      const addedSec = h('section', 'home-section');
+      addedSec.append(sectionHead(
+        'Recently added',
+        state.videos.length > added.length ? `${state.videos.length} in your library` : '',
+        state.videos.length > added.length ? `See all ${state.videos.length}` : 'Open library',
+        () => {
+          showAllVideos();
+        }
+      ));
+      addedSec.append(buildGrid(added));
+      root.append(addedSec);
+    }
 
     if (state.folders.length) {
       const totals = folderTotals(trees || new Map());
@@ -1481,7 +1572,12 @@
       const subText = totals.subfolders > 0
         ? `${plural(totals.roots, 'folder')} · ${plural(totals.subfolders, 'subfolder')}`
         : plural(totals.roots, 'folder');
-      foldersSec.append(sectionHead('Folders', subText));
+      foldersSec.append(sectionHead(
+        'Folders',
+        subText,
+        'Open folders',
+        () => { showFolders(); }
+      ));
       const grid = h('div', 'folder-grid');
       for (const folder of state.folders) {
         const rootNode = trees ? trees.get(folder.id) : null;
@@ -1665,6 +1761,17 @@
     root.append(wrap);
   }
 
+  function renderPlaylists(root) {
+    root.append(viewHead('Playlists', 'Organize your videos into playlists'));
+    root.append(emptyState({
+      title: 'No playlists yet',
+      text: 'Playlists let you group videos to play in order. This space is ready for your first playlist.',
+      compact: true,
+      art: true,
+      extra: { action: 'add-videos', label: 'Add videos' },
+    }));
+  }
+
   function renderLibrary(root, trees) {
     const validFilter = state.folderFilter !== 'all'
       ? state.folders.find((f) => f.id === state.folderFilter)
@@ -1698,20 +1805,8 @@
       state.folderPath = '';
     }
 
-    if (state.libraryTab === 'folders') {
-      const subParts = [plural(totals.roots, 'folder')];
-      if (totals.subfolders > 0) subParts.push(plural(totals.subfolders, 'subfolder'));
-      root.append(viewHead('Video library', subParts.join(' · ')));
-      root.append(buildLibraryTabs(totals));
-      const status = buildStatus();
-      if (status) root.append(status);
-      renderFoldersTab(root, trees);
-      return;
-    }
-
     if (allCount === 0) {
       root.append(viewHead('Video library', 'Nothing here yet'));
-      root.append(buildLibraryTabs(totals));
       const status = buildStatus();
       if (status) root.append(status);
       root.append(emptyState({
@@ -1735,7 +1830,6 @@
     }
     if (totalDur > 30) subParts.push(fmtTotal(totalDur));
     root.append(viewHead('Video library', subParts.join(' · ')));
-    root.append(buildLibraryTabs(totals));
 
     if (activeFolder && activeNode) {
       root.append(buildCrumbs(activeFolder, activeNode.path));
@@ -1768,7 +1862,12 @@
       const children = activeNode.children || [];
       if (children.length) {
         const sec = h('section', 'home-section folder-children');
-        sec.append(sectionHead('Folders', `${plural(children.length, 'subfolder')} here`));
+        sec.append(sectionHead(
+          'Folders',
+          `${plural(children.length, 'subfolder')} here`,
+          `See all ${plural(children.length, 'subfolder')}`,
+          () => { /* show all subfolders in this folder - already shown */ }
+        ));
         const grid = h('div', 'folder-grid');
         for (const child of children) grid.append(buildFolderCard(activeFolder, child));
         sec.append(grid);
@@ -1778,7 +1877,12 @@
       if (list.length) {
         if (children.length) {
           const sec = h('section', 'home-section');
-          sec.append(sectionHead('Videos', `${plural(list.length, 'video')} directly in this folder`));
+          sec.append(sectionHead(
+            'Videos',
+            `${plural(list.length, 'video')} directly in this folder`,
+            `See all ${plural(list.length, 'video')}`,
+            () => { /* show all videos in this folder - already shown */ }
+          ));
           sec.append(buildGrid(list));
           root.append(sec);
         } else {
@@ -1801,6 +1905,12 @@
     }
 
     const list = sortedVideos(baseVideos);
+    root.append(sectionHead(
+      'All videos',
+      `${plural(list.length, 'video')}`,
+      'See all',
+      () => { showAllVideos(); }
+    ));
     root.append(buildGrid(list));
   }
 
@@ -1848,8 +1958,12 @@
           art: true,
         }));
       }
-    } else if (state.view === 'library') {
+    } else if (state.view === 'videos') {
       renderLibrary(frag, trees);
+    } else if (state.view === 'folders') {
+      renderFoldersTab(frag, trees);
+    } else if (state.view === 'playlists') {
+      renderPlaylists(frag);
     } else {
       renderHome(frag, trees);
     }
@@ -1918,19 +2032,13 @@
       }
       if (target.dataset.libraryTab) {
         clearSearch();
-        state.libraryTab = target.dataset.libraryTab === 'folders' ? 'folders' : 'videos';
         scrollHomeTop();
         queueRender();
         return;
       }
       if (target.dataset.view) {
         clearSearch();
-        state.view = target.dataset.view === 'library' ? 'library' : 'home';
-        if (state.view === 'library') {
-          state.libraryTab = 'videos';
-          state.folderFilter = 'all';
-          state.folderPath = '';
-        }
+        state.view = target.dataset.view;
         scrollHomeTop();
         queueRender();
         return;
